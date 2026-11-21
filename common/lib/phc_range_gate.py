@@ -53,6 +53,23 @@ def conf_key(run: int, suffix: str, det: str) -> str:
 
 
 #_____________________________________________________________________________
+def validate_hand_range(det: str, first: int, last: int) -> tuple[int, int]:
+    """Validate an explicit PHC range against the detector channel count."""
+    det = str(det)
+    channel_count = config.NUM_OF_CH.get(det)
+    if channel_count is None:
+        raise ValueError(f"unknown PHC detector: {det!r}")
+    if type(first) is not int or type(last) is not int:
+        raise ValueError("PHC range endpoints must be integers")
+    if not 0 <= first <= last < channel_count:
+        raise ValueError(
+            f"PHC range for {det} must satisfy 0 <= first <= last < "
+            f"{channel_count}; got [{first}, {last}]"
+        )
+    return first, last
+
+
+#_____________________________________________________________________________
 def propose_from_good(
     ch_list: list[int], bad_list: list[int],
 ) -> Optional[tuple[int, int]]:
@@ -307,8 +324,7 @@ def upsert_phc_conf(
     conf_path = (Path(path) if path is not None else PHC_CONF_PATH).resolve()
     if not conf_path.is_file():
         raise FileNotFoundError(f"phc_conf not found: {conf_path}")
-    if int(first) > int(last):
-        raise ValueError(f"first ({first}) > last ({last})")
+    first, last = validate_hand_range(det, first, last)
     key = conf_key(run, suffix, det)
     value = f"[{int(first):2d}, {int(last):2d}]".encode("utf-8")
     with exclusive_param_lock(conf_path):

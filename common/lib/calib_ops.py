@@ -363,7 +363,10 @@ def apply_phc_range(
         suffix = str(proposal["suffix"])
     elif session_wants_kaon(run):
         suffix = "K"
-    key = phc_range_gate.upsert_phc_conf(run, suffix, det, int(first), int(last))
+    try:
+        key = phc_range_gate.upsert_phc_conf(run, suffix, det, first, last)
+    except ValueError as error:
+        return False, str(error)
     rows = []
     if proposal and isinstance(proposal.get("proposals"), list):
         rows = [r for r in proposal["proposals"] if isinstance(r, dict)]

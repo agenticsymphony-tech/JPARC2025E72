@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from common.lib import config, phc_range_gate as gate
+from common.lib import calib_ops, config, phc_range_gate as gate
 
 
 class ManualPhcSettingsTests(unittest.TestCase):
@@ -124,6 +124,25 @@ class ManualPhcSettingsTests(unittest.TestCase):
             self.assertEqual((12, 18), gate.read_hand_range(1, 'Pi', 'BHT'))
             self.assertEqual([], gate.missing_proposal_dets(1, 'Pi', [{'det': 'BHT'}]))
             gate.clear_range_confirmed(1)
+        self.assertEqual(before, self.conf.read_bytes())
+
+
+    def test_apply_phc_range_rejects_fractional_channels_without_writing(self):
+        self.write("limits_dict = {\'00001_Pi_bht\': [1, 8]}\n")
+        before = self.conf.read_bytes()
+        with patch.object(gate, "PHC_CONF_PATH", self.conf), \
+                patch.object(gate, "read_proposal", return_value=None), \
+                patch.object(calib_ops, "session_wants_kaon", return_value=False):
+            applied, message = calib_ops.apply_phc_range(1, "BHT", 2.5, 7.5)
+        self.assertFalse(applied)
+        self.assertIn("endpoints must be integers", message)
+        self.assertEqual(before, self.conf.read_bytes())
+
+    def test_upsert_rejects_fractional_channels_without_truncating(self):
+        self.write("limits_dict = {}\n")
+        before = self.conf.read_bytes()
+        with self.assertRaisesRegex(ValueError, "endpoints must be integers"):
+            gate.upsert_phc_conf(1, "Pi", "BHT", 2.5, 7.5, path=self.conf)
         self.assertEqual(before, self.conf.read_bytes())
 
 
