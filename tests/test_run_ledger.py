@@ -655,5 +655,65 @@ class UsageAndStyleTests(unittest.TestCase):
         self.assertEqual(run_ledger_style.signature(expected), run_ledger_style.signature(observed))
 
 
+class SyncRunLedgerCliTests(unittest.TestCase):
+    def _module_and_config(self, directory):
+        import importlib.util
+        script = Path(__file__).resolve().parents[1] / 'calibration' / 'scripts' / 'sync_run_ledger.py'
+        spec = importlib.util.spec_from_file_location('sync_run_ledger_under_test', script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        cache = Path(directory) / 'cache'
+        config_path = Path(directory) / 'run-ledger.yml'
+        config_path.write_text(
+            'cache_dir: ' + str(cache) + '\n'
+            'credential_file: /unused/test-credential.json\n'
+            'sources:\n'
+            '  - name: test\n'
+            '    spreadsheet_id: fake-source-id\n'
+            '    gid: 0\n'
+            '    layout: 2025-11\n'
+        )
+        return module, config_path, cache
+
+    def _mock_snapshot(self, module):
+        from contextlib import nullcontext
+        return (
+            patch.object(module.run_ledger, 'refresh_sources', return_value=[]),
+            patch.object(module.run_ledger, 'build_ledger', return_value={
+                'runs': {}, 'source_errors': [], 'updated_at': '2026-11-21T00:00:00Z',
+            }),
+            patch.object(module, 'locked_path', side_effect=lambda _path: nullcontext()),
+        )
+
+    def test_local_only_never_constructs_sheets_client(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module, config_path, cache = self._module_and_config(directory)
+            refresh, build, no_lock = self._mock_snapshot(module)
+            with (refresh, build, no_lock,
+                  patch.object(module, 'SheetsClient', side_effect=AssertionError('Google client must not be created'))):
+                result = module.main(['--config', str(config_path), '--local-only'])
+            self.assertEqual(0, result)
+            self.assertTrue((cache / 'export.json').exists())
+            self.assertFalse((cache / 'plan.json').exists())
+            self.assertFalse((cache / 'last_publish.json').exists())
+
+    def test_default_dry_run_does_not_publish_to_sheets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module, config_path, cache = self._module_and_config(directory)
+            refresh, build, no_lock = self._mock_snapshot(module)
+            sheet = unittest.mock.Mock()
+            sheet.metadata.return_value = {'sheets': [{'properties': {'title': 'E72_Test'}}]}
+            sheet.read.return_value = []
+            sheet.publish.side_effect = AssertionError('dry-run must not publish')
+            plan = {'inserted': 0, 'changed': 0, 'records': [], 'updates': []}
+            with refresh, build, no_lock, patch.object(module, 'SheetsClient', return_value=sheet), \
+                 patch.object(module, 'plan_updates', return_value=plan):
+                result = module.main(['--config', str(config_path)])
+            self.assertEqual(0, result)
+            sheet.publish.assert_not_called()
+            self.assertTrue((cache / 'plan.json').exists())
+            self.assertFalse((cache / 'last_publish_success.json').exists())
+
+
 if __name__ == '__main__':
     unittest.main()
