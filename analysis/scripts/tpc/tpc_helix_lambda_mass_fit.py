@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import sys
 
@@ -54,16 +55,105 @@ def gauss_plus_linear_bin(x, bin_width, area, center, sigma, slope, intercept):
     return gauss_plus_linear_density(x, area, center, sigma, slope, intercept) * bin_width
 
 
-def yield_stderr_from_cov(fit_result, param_name: str = "area") -> float:
-    err = fit_result.params[param_name].stderr
-    return float(err) if err is not None else float("nan")
+def gaussian_window_fraction(
+    center: float, sigma: float, xmin: float, xmax: float
+) -> float:
+    """Gaussian area fraction inside [xmin, xmax]."""
+    if not np.isfinite([center, sigma, xmin, xmax]).all() or sigma <= 0 or xmax <= xmin:
+        return float("nan")
+    scale = np.sqrt(2.0) * sigma
+    return 0.5 * (
+        math.erf((xmax - center) / scale)
+        - math.erf((xmin - center) / scale)
+    )
 
 
-def integrate_density(x: np.ndarray, y_density: np.ndarray) -> float:
-    """∫ (counts/(GeV/c^2)) dx → events。"""
-    if len(x) < 2:
-        return 0.0
-    return float(np.sum(0.5 * (y_density[1:] + y_density[:-1]) * np.diff(x)))
+def gaussian_yield_in_window(
+    area: float, center: float, sigma: float, xmin: float, xmax: float
+) -> float:
+    """Gaussian yield inside [xmin, xmax], in events."""
+    fraction = gaussian_window_fraction(center, sigma, xmin, xmax)
+    if not np.isfinite(area) or not np.isfinite(fraction):
+        return float("nan")
+    return float(area * fraction)
+
+
+def reliable_covariance(fit_result):
+    """Return lmfit's named covariance only when the fit and errors are valid."""
+    if not getattr(fit_result, "success", False):
+        return None
+    if not getattr(fit_result, "errorbars", False):
+        return None
+    covariance = getattr(fit_result, "covar", None)
+    var_names = getattr(fit_result, "var_names", None)
+    if covariance is None or not var_names or len(set(var_names)) != len(var_names):
+        return None
+    covariance = np.asarray(covariance, dtype=np.float64)
+    if covariance.shape != (len(var_names), len(var_names)):
+        return None
+    if not np.isfinite(covariance).all():
+        return None
+    if not np.allclose(covariance, covariance.T, rtol=1e-8, atol=0.0):
+        return None
+    return 0.5 * (covariance + covariance.T), tuple(var_names)
+
+
+def parameter_stderr_from_cov(fit_result, param_name: str) -> float | None:
+    covariance_info = reliable_covariance(fit_result)
+    if covariance_info is None:
+        return None
+    covariance, var_names = covariance_info
+    if param_name not in var_names:
+        return None
+    variance = float(covariance[var_names.index(param_name), var_names.index(param_name)])
+    if not np.isfinite(variance) or variance < 0:
+        return None
+    return float(np.sqrt(variance))
+
+
+def gaussian_yield_stderr_from_cov(
+    fit_result, xmin: float, xmax: float
+) -> float | None:
+    """Propagate the full fit covariance to area * window fraction."""
+    covariance_info = reliable_covariance(fit_result)
+    if covariance_info is None:
+        return None
+    covariance, var_names = covariance_info
+    required = ("area", "center", "sigma")
+    if any(name not in var_names for name in required):
+        return None
+
+    values = fit_result.best_values
+    area = float(values["area"])
+    center = float(values["center"])
+    sigma = float(values["sigma"])
+    fraction = gaussian_window_fraction(center, sigma, xmin, xmax)
+    if not np.isfinite([area, center, sigma, fraction]).all() or sigma <= 0:
+        return None
+
+    z_low = (xmin - center) / (np.sqrt(2.0) * sigma)
+    z_high = (xmax - center) / (np.sqrt(2.0) * sigma)
+    exp_low = np.exp(-(z_low**2))
+    exp_high = np.exp(-(z_high**2))
+    fraction_dcenter = (exp_low - exp_high) / (np.sqrt(2.0 * np.pi) * sigma)
+    fraction_dsigma = (
+        (xmin - center) * exp_low - (xmax - center) * exp_high
+    ) / (np.sqrt(2.0 * np.pi) * sigma**2)
+    gradient = np.zeros(len(var_names), dtype=np.float64)
+    gradient[var_names.index("area")] = fraction
+    gradient[var_names.index("center")] = area * fraction_dcenter
+    gradient[var_names.index("sigma")] = area * fraction_dsigma
+
+    variance = float(gradient @ covariance @ gradient)
+    if not np.isfinite(variance) or variance < 0:
+        return None
+    return float(np.sqrt(variance))
+
+
+def format_stderr(stderr: float | None) -> str:
+    if stderr is None or not np.isfinite(stderr):
+        return "unavailable"
+    return f"{stderr:.1f}"
 
 
 def integrate_linear_in_window(
@@ -130,18 +220,13 @@ def main() -> None:
 
     p = result.best_values
     yield_full = p["area"]
-    yield_full_err = yield_stderr_from_cov(result, "area")
-
-    x_num = np.linspace(FIT_XMIN, FIT_XMAX, 2000)
-    g_den = gauss_density(x_num, p["area"], p["center"], p["sigma"])
-    s_fit = integrate_density(x_num, g_den)
+    yield_full_err = parameter_stderr_from_cov(result, "area")
+    s_fit = gaussian_yield_in_window(
+        p["area"], p["center"], p["sigma"], FIT_XMIN, FIT_XMAX
+    )
+    s_fit_err = gaussian_yield_stderr_from_cov(result, FIT_XMIN, FIT_XMAX)
     b_fit = integrate_linear_in_window(
         p["center"], p["slope"], p["intercept"], FIT_XMIN, FIT_XMAX
-    )
-    s_fit_err = (
-        yield_full_err * (s_fit / yield_full)
-        if yield_full > 0 and np.isfinite(yield_full_err)
-        else float("nan")
     )
 
     peak_density = yield_full / (p["sigma"] * np.sqrt(2.0 * np.pi))
@@ -155,18 +240,25 @@ def main() -> None:
 
     print(f"bin width: {bin_width:.6f} GeV/c^2")
     print(f"fit range: [{FIT_XMIN}, {FIT_XMAX}] GeV/c^2")
-    print(result.fit_report())
+    if reliable_covariance(result) is not None:
+        print(result.fit_report())
+    else:
+        print("fit uncertainties: unavailable (fit failed or covariance unavailable)")
+        print(f"fit success: {result.success}; message: {result.message}")
+        print("best-fit parameter values:")
+        for name, value in p.items():
+            print(f"  {name}: {value}")
     print()
     print("--- counts in fit window (data) ---")
     print(f"  N_data (sum of histogram bins):  {n_data_bins:.0f} +/- {np.sqrt(n_data_bins):.1f}")
     print(f"  N_data (entries in mass range):  {n_data_entries}")
     print()
     print("--- signal / background (from fit, in window) ---")
-    print(f"  S (Gaussian integral):           {s_fit:.1f} +/- {s_fit_err:.1f}")
+    print(f"  S (Gaussian integral):           {s_fit:.1f} +/- {format_stderr(s_fit_err)}")
     print(f"  B (linear background integral):  {b_fit:.1f}")
     print(f"  S + B (fit):                     {s_fit + b_fit:.1f}  (cf. N_data {n_data_bins:.0f})")
     print(
-        f"  yield (full Gaussian, area par): {yield_full:.1f} +/- {yield_full_err:.1f}"
+        f"  yield (full Gaussian, area par): {yield_full:.1f} +/- {format_stderr(yield_full_err)}"
     )
     print(
         f"  peak (predicted): {peak_counts_pred:.1f} counts/bin "

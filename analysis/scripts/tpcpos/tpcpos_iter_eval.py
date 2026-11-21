@@ -80,11 +80,24 @@ def load_momentum(path: Path) -> Dict[int, np.ndarray]:
     return {r: np.concatenate(v) for r, v in out.items()}
 
 
+def residual_chunk_starts(n_entries: int, n_chunks: int, chunk: int) -> np.ndarray:
+    """Return sampled entry starts without overlapping any read ranges."""
+    if n_chunks <= 0 or chunk <= 0:
+        raise ValueError("n_chunks and chunk must be positive")
+    if n_entries == 0:
+        return np.array([0], dtype=np.int64)
+    if n_entries < 0:
+        raise ValueError("n_entries cannot be negative")
+    if n_entries < n_chunks * chunk:
+        return np.arange(0, n_entries, chunk, dtype=np.int64)
+    return np.linspace(0, n_entries - chunk, n_chunks).astype(np.int64)
+
+
 def load_residual(path: Path, n_chunks: int, chunk: int, all_tracks: bool = False):
     """Sampled per-hit (layer, row-free pad key not needed) q*r_t and per-pad mean r_t."""
     t = uproot.open(path)["tpc"]
     n = t.num_entries
-    starts = np.linspace(0, max(0, n - chunk), n_chunks).astype(np.int64)
+    starts = residual_chunk_starts(n, n_chunks, chunk)
     br = ["run_number", "nhtrack", "helix_dz", "mom0", "charge", "hitlayer",
           "residual_x", "residual_z", "hitpos_x", "hitpos_z", "track_cluster_row_center"]
     lay_sum = np.zeros(N_LAYER)
