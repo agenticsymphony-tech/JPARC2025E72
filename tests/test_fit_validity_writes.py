@@ -371,6 +371,31 @@ class D5PosScoreTests(unittest.TestCase):
         path.write_text(body, encoding="utf-8")
         return path
 
+    def test_measure_writes_summary_txt_in_configured_directory(self):
+        body = (
+            "dy_a_mm 0.001\n"
+            "dy_b_mm -0.001\n"
+            "dy_a_err_mm 0.01\n"
+            "dy_b_err_mm 0.01\n"
+            "blc1_ab_opposite_shift_s_mm 0.001\n"
+            "ddxu_mean_percent 0\n"
+            "dv_mean_mrad 0\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            expected_txt = Path(tmp) / "run00001" / "d5_pos_review_run00001_Pi.txt"
+
+            def write_review_txt(command, **_kwargs):
+                self.assertIn(f"--txt {expected_txt}", command)
+                self.assertTrue(expected_txt.parent.is_dir())
+                expected_txt.write_text(body, encoding="utf-8")
+                return 0, ""
+
+            with mock.patch.object(self.d5.runner, "sh", side_effect=write_review_txt), \
+                 mock.patch.object(self.d5, "txt_dir", return_value=expected_txt.parent):
+                result = self.d5.measure(1, "Pi")
+                self.assertTrue(expected_txt.exists())
+        self.assertIsNotNone(result)
+
     def _measure_with_txt(self, body):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)

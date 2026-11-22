@@ -32,6 +32,7 @@ The common x shift of BLC1 is degenerate with delta and is left unchanged.
 
 import math
 import re
+import shlex
 import sys
 from pathlib import Path
 from termcolor import colored
@@ -215,9 +216,11 @@ def parse_kv(path):
 
 def measure(run, s):
     """dy_a, dy_b, dy_err, s, ddxu, dv of d5_pos_review; None if it failed."""
-    rc, _ = runner.sh(f"{BIN_DIR}/d5_pos_review {run} {beam_flag(s)} --d5 {d5_root(run, s)} "
-                      f"--d5ref {d5_root(run, s, TAG)} --dcgeo {dcgeo_path(run, s)}", capture=True, check=False)
     txt = txt_dir(run) / f"d5_pos_review_{run_tag(run)}_{s}.txt"
+    txt.parent.mkdir(parents=True, exist_ok=True)
+    rc, _ = runner.sh(f"{BIN_DIR}/d5_pos_review {run} {beam_flag(s)} --d5 {d5_root(run, s)} "
+                      f"--d5ref {d5_root(run, s, TAG)} --dcgeo {dcgeo_path(run, s)} "
+                      f"--txt {shlex.quote(str(txt))}", capture=True, check=False)
     if rc != 0 or not txt.exists():
         return None
     kv = parse_kv(txt)
