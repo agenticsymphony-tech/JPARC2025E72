@@ -677,7 +677,8 @@ Bool_t analyze(std::vector<TString> hodo_paths, std::vector<TString> dst_paths, 
                     fr.err = { 0.0, 0.0, 0.0 };
                     fr.chi_square = 0.0; fr.ndf = n_used; fr.migrad_stats = 0;
                     const auto& vde = (s == 0) ? v_du : v_dd;  // fit range = dE range of the sample
-                    fr.additional = { *std::min_element(vde.begin(), vde.end()), *std::max_element(vde.begin(), vde.end()) };
+                    fr.additional = { *std::min_element(vde.begin(), vde.end()), *std::max_element(vde.begin(), vde.end()),
+                                      0.0, static_cast<Double_t>(n_used) };
                     r_stage[0][s] = fr; r_stage[1][s] = fr;
                     // QA: TOF-subtracted mean time vs dE of this side, before (stage-1 slot) and after (final slot) the walk
                     TH2D* hb = new TH2D(Form("HTOF_seg%d%s_PHC_R_before", i, side_name[s]),
@@ -998,6 +999,8 @@ Bool_t analyze(std::vector<TString> hodo_paths, std::vector<TString> dst_paths, 
         std::vector<Double_t> p0_val, p1_val, p2_val, p0_err, p1_err, p2_err;
         // two-stage fit: stage-1 (all hits) values, for reference only (update_param.py reads p*_val)
         std::vector<Double_t> p0_all_val, p1_all_val, p2_all_val;
+        std::vector<Double_t> n_fit, chi2_ndf;
+        std::vector<Int_t> fit_status;
         // final-fit dE range [MIP]
         std::vector<Double_t> fit_lo, fit_hi;
         // absolute TOF offset included in p2 (same for U and D) and its pion sample size
@@ -1017,11 +1020,15 @@ Bool_t analyze(std::vector<TString> hodo_paths, std::vector<TString> dst_paths, 
         tree->Branch("p0_all_val", &p0_all_val);
         tree->Branch("p1_all_val", &p1_all_val);
         tree->Branch("p2_all_val", &p2_all_val);
+        tree->Branch("n_fit", &n_fit);
+        tree->Branch("chi2_ndf", &chi2_ndf);
+        tree->Branch("fit_status", &fit_status);
         for (Int_t i = 0; i < n_seg; i++) {
             ch = i;
             p0_val.clear(); p1_val.clear(); p2_val.clear();
             p0_err.clear(); p1_err.clear(); p2_err.clear();
             p0_all_val.clear(); p1_all_val.clear(); p2_all_val.clear();
+            n_fit.clear(); chi2_ndf.clear(); fit_status.clear();
             tof_offset = phc_tof_offset[i]; tof_offset_n = phc_tof_offset_n[i]; tof_sub = phc_tof_sub[i];
             fit_lo.clear(); fit_hi.clear();
             for (Int_t s = 0; s < 2; s++) {
@@ -1032,6 +1039,9 @@ Bool_t analyze(std::vector<TString> hodo_paths, std::vector<TString> dst_paths, 
                 p0_val.push_back(r.par[0]); p0_err.push_back(r.err[0]);
                 p1_val.push_back(r.par[1]); p1_err.push_back(r.err[1]);
                 p2_val.push_back(r.par[2]); p2_err.push_back(r.err[2]);
+                n_fit.push_back(r.additional.size() > 3 ? r.additional[3] : 0.0);
+                chi2_ndf.push_back(r.ndf > 0 ? r.chi_square / r.ndf : -1.0);
+                fit_status.push_back(r.migrad_stats);
             }
             tree->Fill();
         }

@@ -31,6 +31,20 @@ class FitValidityHelperTests(unittest.TestCase):
         self.assertTrue(self.fv.phc_fit_status_ok(None))
 
 
+class HtofPhcOutputContractTests(unittest.TestCase):
+    def test_htof_phc_writer_includes_fit_validity_metadata(self):
+        source = (REPO / "calibration" / "src" / "HTOF_Calib.cpp").read_text()
+        for declaration in (
+            'tree->Branch("n_fit", &n_fit);',
+            'tree->Branch("chi2_ndf", &chi2_ndf);',
+            'tree->Branch("fit_status", &fit_status);',
+        ):
+            with self.subTest(branch=declaration):
+                self.assertIn(declaration, source)
+        self.assertIn('n_fit.push_back(r.additional.size() > 3 ? r.additional[3] : 0.0);', source)
+        self.assertIn('fit_status.push_back(r.migrad_stats);', source)
+
+
 class PhcUpdateTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

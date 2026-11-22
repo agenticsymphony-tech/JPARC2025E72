@@ -1340,7 +1340,11 @@ namespace ana_helper {
         pf->SetMarkerColor(kRed);
         pf->SetMarkerStyle(20);
         pf->SetMarkerSize(0.5);
-        pf->Fit(f_fit, "0QEMR", "", fit_lo, fit_hi);
+        Double_t n_fit = 0.0;
+        const Int_t fit_bin_lo = pf->GetXaxis()->FindBin(fit_lo);
+        const Int_t fit_bin_hi = pf->GetXaxis()->FindBin(fit_hi);
+        for (Int_t bx = fit_bin_lo; bx <= fit_bin_hi; ++bx) n_fit += pf->GetBinEntries(bx);
+        const Int_t fit_status = pf->Fit(f_fit, "0QEMR", "", fit_lo, fit_hi);
 
         for (Int_t i = 0, n_par = f_fit->GetNpar(); i < n_par; i++) {
             result.par.push_back(f_fit->GetParameter(i));
@@ -1348,7 +1352,8 @@ namespace ana_helper {
         }
         result.chi_square = f_fit->GetChisquare();
         result.ndf        = f_fit->GetNDF();
-        result.additional = { fit_lo, fit_hi, w };
+        result.migrad_stats = fit_status;
+        result.additional = { fit_lo, fit_hi, w, n_fit };
 
         // -- draw -----
         c->cd(n_c);
