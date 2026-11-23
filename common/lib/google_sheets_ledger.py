@@ -80,6 +80,13 @@ def plan_updates(grid, records, title):
             headers.append(header)
             column = column_name(len(headers)-1)
             updates.append({'range': f'{quoted_tab(title)}!{column}1:{column}1', 'values': [[header]]})
+    column_moves = []
+    if 'Hodoグループ' in headers and 'Hodo' in headers:
+        desired_headers = list(headers)
+        group_header = desired_headers.pop(desired_headers.index('Hodoグループ'))
+        desired_headers.insert(desired_headers.index('Hodo')+1, group_header)
+        if desired_headers != headers:
+            column_moves.append({'name': 'Hodoグループ', 'after': 'Hodo'})
     if not table['headers']:
         updates.append({'range': quoted_tab(title)+'!A1:'+column_name(len(headers)-1)+'1', 'values': [headers]})
     occupied = set()
@@ -119,7 +126,8 @@ def plan_updates(grid, records, title):
             updates.append({'range': f'{quoted_tab(title)}!{column_name(group[0][0])}{number}:{column_name(group[-1][0])}{number}',
                             'values': [[value for _, value in group]]})
     return {'before': structure_token(table), 'updates': updates, 'inserted': inserted, 'changed': changed,
-            'required_rows': last_row, 'required_columns': len(headers), 'records': records}
+            'required_rows': last_row, 'required_columns': len(headers), 'column_moves': column_moves,
+            'records': records}
 
 
 #_____________________________________________________________________________
@@ -294,6 +302,21 @@ class SheetsClient:
         table = read_table(self.read(title))
         if table['headers'] != headers:
             raise RuntimeError('Sheet header changed; no run values updated')
+        if plan.get('column_moves') and 'Hodoグループ' in headers and 'Hodo' in headers:
+            source_index = headers.index('Hodoグループ')
+            desired_headers = list(headers)
+            group_header = desired_headers.pop(source_index)
+            destination_index = desired_headers.index('Hodo')+1
+            desired_headers.insert(destination_index, group_header)
+            if desired_headers != headers:
+                self.request('POST', ':batchUpdate', {'requests': [{'moveDimension': {
+                    'source': {'sheetId': sheet_id, 'dimension': 'COLUMNS',
+                               'startIndex': source_index, 'endIndex': source_index+1},
+                    'destinationIndex': destination_index}}]})
+                table = read_table(self.read(title))
+                if table['headers'] != desired_headers:
+                    raise RuntimeError('Hodo group column move was not confirmed; retry sync')
+                headers = desired_headers
         missing = [record for record in plan['records'] if record['run_key'] not in table['rows']]
         pending = None
         if missing:

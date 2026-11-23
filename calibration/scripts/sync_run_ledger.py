@@ -22,9 +22,14 @@ def main(argv=None):
     parser.add_argument('--local-only', action='store_true', help='Fetch sources and export locally, without Google authentication')
     parser.add_argument('--tab', help='Override destination tab; use a test tab for the first write')
     parser.add_argument('--runs', help='Comma-separated runs or ranges, e.g. 2489,2977-2978')
+    parser.add_argument('--layout-only', action='store_true', help='Move the Hodo group column next to Hodo without syncing run rows')
     args = parser.parse_args(argv)
     if args.write and args.local_only:
         parser.error('--write and --local-only are mutually exclusive')
+    if args.layout_only and args.local_only:
+        parser.error('--layout-only cannot be combined with --local-only')
+    if args.layout_only and args.runs:
+        parser.error('--layout-only does not take --runs')
     settings = yaml.safe_load(args.config.expanduser().read_text())
     if not isinstance(settings, dict):
         raise ValueError('Config must be a mapping')
@@ -54,6 +59,33 @@ def main(argv=None):
     lock_key = hashlib.sha256((run_ledger.spreadsheet_id(destination) if destination else 'local-only').encode()).hexdigest()[:24]
     lock = Path.home()/'.config/e72/ledger-locks'/lock_key
     with locked_path(cache/'transaction'), locked_path(lock):
+        if args.layout_only:
+            credential_file = Path(settings['credential_file']).expanduser()
+            client = SheetsClient(destination, credential_file, sources=sources)
+            metadata = client.metadata()
+            tabs = [row['properties'] for row in metadata.get('sheets', [])
+                    if row['properties']['title'] == title]
+            if not tabs:
+                raise ValueError(f'layout-only target tab does not exist: {title}')
+            grid = client.read(title)
+            plan = plan_updates(grid, [], title)
+            write_json(cache/'plan.json', {key: value for key, value in plan.items() if key != 'records'})
+            layout = ', '.join(f"{move['name']} after {move['after']}"
+                               for move in plan.get('column_moves', []))
+            print(f"{'WRITE' if args.write else 'DRY RUN'} tab={title}: row updates=0; layout move: {layout or 'none'}")
+            if not args.write:
+                return 0
+            properties = tabs[0]
+            client.grow(properties, plan)
+            receipt = client.publish(title, plan)
+            from common.lib.run_ledger_style import apply_style
+            receipt['style_changed'] = apply_style(client, title)
+            receipt['requests'] = client.requests
+            receipt.update(ok=True, at=run_ledger.utc_now(), tab=title, layout_only=True)
+            write_json(cache/'last_publish.json', receipt)
+            write_json(cache/'last_publish_success.json', receipt)
+            print(f"Verified layout for {title}; row updates=0; API calls: {client.requests}")
+            return 0
         old_path = cache/'ledger.json'
         previous = json.loads(old_path.read_text()) if old_path.exists() else None
         refreshed = run_ledger.refresh_sources(sources, cache)
@@ -86,7 +118,9 @@ def main(argv=None):
                     write_json(cache/'export.json', {'rows': records, 'source_errors': ledger['source_errors'], 'generated_at': ledger['updated_at']})
             plan = plan_updates(grid, records, title)
             write_json(cache/'plan.json', {key: value for key, value in plan.items() if key != 'records'})
-            print(f"{'WRITE' if args.write else 'DRY RUN'} tab={title}: new {plan['inserted']}, changed {plan['changed']}; human columns preserved")
+            layout = ', '.join(f"{move['name']} after {move['after']}" for move in plan.get('column_moves', []))
+            layout_note = f'; layout move: {layout}' if layout else ''
+            print(f"{'WRITE' if args.write else 'DRY RUN'} tab={title}: new {plan['inserted']}, changed {plan['changed']}; human columns preserved{layout_note}")
             if not args.write:
                 return 2 if ledger['source_errors'] else 0
             properties = tabs[0] if tabs else client.ensure_tab(title)
