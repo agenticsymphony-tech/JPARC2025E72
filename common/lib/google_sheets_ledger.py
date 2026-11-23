@@ -16,7 +16,7 @@ PROTECTED_SOURCE_HASHES = {
     'a997e6c3361d1df098d1b3676d8eec318a6b41cbd2bf0ae062ec4da78d5a1f38',
 }
 
-HEADERS = ['run_key', 'run番号', 'タイトル', *HUMAN_HEADERS, '較正状態', 'Hodo', 'BcIn', 'BcOut', 'D5', '解析状態']
+HEADERS = ['run_key', 'run番号', 'タイトル', *HUMAN_HEADERS, '較正状態', 'Hodo', 'Hodoグループ', 'BcIn', 'BcOut', 'D5', '解析状態']
 HEADERS += [name for name in MACHINE_HEADERS if name not in HEADERS]
 
 

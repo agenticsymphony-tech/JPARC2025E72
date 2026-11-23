@@ -13,13 +13,15 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+import yaml
+
 from . import calib_snapshot, config
 from .calib_state_io import write_json
 
 MACHINE_HEADERS = ['run_key', 'run番号', '元情報', '日付', '開始', '終了', '所要時間', 'タイトル',
                    '粒子', '運動量(原文)', '元シートメモ', '較正状態', 'Hodo', 'BcIn', 'BcOut', 'D5',
-                   '解析状態', '承認照合', '対象版', '前回成功', 'ローカル最終確認', '元情報最終成功', '出典', '要確認', '用途', '分類根拠', 'ローカル最終試行', '工程別最終確認']
-OPTIONAL_HEADERS = ['用途', '分類根拠', 'ローカル最終試行', '工程別最終確認']
+                   '解析状態', '承認照合', '対象版', '前回成功', 'ローカル最終確認', '元情報最終成功', '出典', '要確認', '用途', '分類根拠', 'ローカル最終試行', '工程別最終確認', 'Hodoグループ']
+OPTIONAL_HEADERS = ['用途', '分類根拠', 'ローカル最終試行', '工程別最終確認', 'Hodoグループ']
 HUMAN_HEADERS = ['メモ', 'タグ']
 FIELDS = ['date', 'start', 'end', 'duration', 'title', 'particle', 'momentum', 'source_memo']
 LAYOUTS = {
@@ -256,6 +258,79 @@ def snapshot_view(snapshot, old, now):
 
 
 #_____________________________________________________________________________
+def _positive_run_list(value):
+    if not isinstance(value, list):
+        return []
+    return [run for run in value if type(run) is int and run > 0]
+
+
+#_____________________________________________________________________________
+def hodo_group_memberships():
+    """Read HODO_GROUP definitions and their read-only runtime status files."""
+    from .hodo_group import load_group, status_path as hodo_group_status_path
+
+    by_run = {}
+    folder = Path(__file__).resolve().parents[2]/'calibration'/'caliblist'
+    for path in sorted(folder.glob('*.yml')):
+        try:
+            document = yaml.safe_load(path.read_text(encoding='utf-8'))
+        except (OSError, yaml.YAMLError):
+            continue
+        if not isinstance(document, dict) or 'HODO_GROUP' not in document:
+            continue
+        raw = document['HODO_GROUP']
+        possible_runs = _positive_run_list(raw.get('runs')) if isinstance(raw, dict) else []
+        try:
+            group_config = load_group(path)
+            if group_config is None:
+                continue
+            group = {'name': group_config['name'], 'representative_run': group_config['representative_run'],
+                     'calib_particle': group_config['calib_particle'], 'runs': group_config['runs'],
+                     'valid': True}
+            try:
+                state = json.loads(hodo_group_status_path(path.stem).read_text(encoding='utf-8'))
+                expected = {'group': group['name'], 'runs': group['runs'],
+                            'representative_run': group['representative_run'],
+                            'calib_particle': group['calib_particle']}
+                if (not isinstance(state, dict) or type(state.get('schema')) is not int
+                        or state.get('schema') != 1
+                        or any(state.get(key) != value for key, value in expected.items())
+                        or not isinstance(state.get('status'), str)):
+                    raise ValueError('group status does not match configuration')
+                status = state['status']
+                if state.get('error') or status not in calib_snapshot.LABELS:
+                    raise ValueError('unrecognized status')
+                group['status'] = (calib_snapshot.LABELS[status]
+                                   + f" [{group['calib_particle']}]"
+                                   + (f" {state['step']}" if state.get('step') else ''))
+            except FileNotFoundError:
+                group['status'] = '設定済み・未実行'
+            except (OSError, ValueError, TypeError):
+                group['status'] = '要確認（Hodoグループ状態を読めない）'
+        except (OSError, ValueError, KeyError, TypeError):
+            group = {'name': path.stem, 'valid': False,
+                     'status': '要確認（Hodoグループ設定）', 'runs': possible_runs}
+        for run in dict.fromkeys(group.get('runs', possible_runs)):
+            by_run.setdefault(run, []).append(group)
+
+    result = {}
+    for run, groups in by_run.items():
+        if len(groups) != 1:
+            result[run] = {'display': '要確認（複数所属）',
+                           'status': '要確認（Hodoグループ所属）'}
+            continue
+        group = groups[0]
+        if not group['valid']:
+            result[run] = {'display': f"要確認（{group['name']}）", 'status': group['status']}
+            continue
+        result[run] = {
+            'display': f"{group['name']}（代表 {run_key(group['representative_run'])}）",
+            'status': group['status'],
+        }
+    return result
+
+
+#_____________________________________________________________________________
 def build_ledger(sources, previous=None, *, runs=None, snapshotter=calib_snapshot.snapshot_run, now=None, junk_runs=()):
     now = now or utc_now()
     previous = previous or {'runs': {}}
@@ -275,6 +350,7 @@ def build_ledger(sources, previous=None, *, runs=None, snapshotter=calib_snapsho
     output = dict(old_runs)
     partial_errors = [result['source']['name'] for result in sources if not result['ok']]
     calibration_candidates = prephysics_runs(sources)
+    hodo_groups = hodo_group_memberships()
     for run in sorted(all_runs):
         old = old_runs.get(str(run)) or {}
         observations = dict(old.get('sources') or {})
@@ -344,6 +420,7 @@ def build_ledger(sources, previous=None, *, runs=None, snapshotter=calib_snapsho
         checked_at = now if snapshot['consistent'] and not stale_lanes else prior_confirmed
         output[str(run)] = {'run': run, 'run_key': run_key(run), 'source_status': status,
                             'sources': observations, 'fields': fields, 'conflicts': conflicts, 'source_value_state': source_value_state,
+                            'hodo_group': hodo_groups.get(run),
                             'snapshot': snapshot, 'display_snapshot': display_snapshot,
                             'state_cache': state_cache, 'state_checked_at': state_checked_at,
                             'stale_lanes': stale_lanes, 'last_success': last_success,
@@ -380,9 +457,14 @@ def sheet_row(record):
                    '元情報最終成功': '; '.join(f"{name}: {row['last_success']} ({row['presence']})" for name, row in record['sources'].items()),
                    '出典': '\n'.join(source_rows), '要確認': '; '.join(record['issues']),
                    '用途': record.get('usage', '不明'), '分類根拠': record.get('usage_reason', '未分類')})
+    hodo_group = record.get('hodo_group')
+    result['Hodoグループ'] = hodo_group.get('display', '') if hodo_group else ''
     for lane, column in [('hodo', 'Hodo'), ('bcin', 'BcIn'), ('bcout', 'BcOut'), ('d5', 'D5')]:
         state = states.get(lane)
-        result[column] = (state['label'] + f" [{state.get('particle', '?')}] {state.get('step') or ''}") if state else '未連携'
+        if lane == 'hodo' and hodo_group:
+            result[column] = hodo_group['status']
+        else:
+            result[column] = (state['label'] + f" [{state.get('particle', '?')}] {state.get('step') or ''}") if state else '未連携'
     return result
 
 

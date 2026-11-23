@@ -3,6 +3,7 @@ from .google_sheets_ledger import column_name
 
 MARKER = 'e72_ledger_style_v1'
 STATUS_COLUMNS = ('較正状態', 'Hodo', 'BcIn', 'BcOut', 'D5', '解析状態')
+GROUP_COLUMNS = ('Hodoグループ',)
 PALETTE = {
     'red': (252, 220, 220), 'blue': (219, 234, 254), 'yellow': (255, 239, 190),
     'green': (215, 239, 216), 'gray': (238, 238, 238),
@@ -72,7 +73,7 @@ def apply_style(client, title):
                 for index in reversed(range(len(existing))) if owned(existing[index])]
     requests += [{'addConditionalFormatRule': {'rule': rule, 'index': index}}
                  for index, rule in enumerate(desired)]
-    for header, width in [('run番号', 95), ('タイトル', 560), *((header, 185) for header in STATUS_COLUMNS)]:
+    for header, width in [('run番号', 95), ('タイトル', 560), *((header, 185) for header in STATUS_COLUMNS), *((header, 220) for header in GROUP_COLUMNS)]:
         column = headers.index(header)
         requests += [
             {'updateDimensionProperties': {
