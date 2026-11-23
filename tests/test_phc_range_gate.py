@@ -185,7 +185,7 @@ class PhcRangeGateTests(unittest.TestCase):
 
         self.gate.set_range_confirmed(36)
         args = SimpleNamespace(
-            run=36, kaon=True, local=True, ftof=False, force=False,
+            run=36, kaon=True, local=True, ftof=False, force=False, group=None,
         )
         with mock.patch.object(
             chain, "stage_prepare_and_decode", return_value=Path("/dev/null"),

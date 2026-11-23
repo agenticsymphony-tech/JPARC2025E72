@@ -32,6 +32,7 @@ class CalibCliHelpersTests(unittest.TestCase):
         shutil.copy(REPO / "common/lib/decode_run.py", lib)
         shutil.copy(REPO / "common/lib/beam_run_condition.py", lib)
         shutil.copy(REPO / "common/lib/calib_runlist.py", lib)
+        shutil.copy(REPO / "common/lib/hodo_group.py", lib)
         (lib / "hodo_btof_monitor.py").write_text(
             "from pathlib import Path\n"
             "from . import config\n"
