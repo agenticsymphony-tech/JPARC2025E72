@@ -148,6 +148,53 @@ class ParallelSlackTests(unittest.TestCase):
         self.assertIn("t0|Pi|qa.pdf", state["posts"])
         self.assertIn("gate", state["failures"])
 
+    def test_global_outbound_gate_keeps_pdf_upload_a_single_transaction(self):
+        first_pdf = self.output / "first.pdf"
+        first_pdf.write_bytes(b"%PDF first")
+        upload_started = threading.Event()
+        release_upload = threading.Event()
+        notification_started = threading.Event()
+        notification_sent = threading.Event()
+        calls = []
+
+        def api(method, token, payload, as_json=True):
+            calls.append((method, payload.get("thread_ts")))
+            return True, {"ts": f"{len(calls)}.001"}, "ok"
+
+        def hold_upload(*_args, **_kwargs):
+            upload_started.set()
+            self.assertTrue(release_upload.wait(5), "PDF upload test gate timed out")
+            return True, "uploaded first.pdf"
+
+        with mock.patch.object(slack_notify, "load_slack_config", return_value=(
+            {"token": "test", "channel_id": "channel"}, "ok",
+        )), mock.patch.object(slack_notify, "_api", side_effect=api), \
+             mock.patch.object(slack_notify, "_upload_pdf", side_effect=hold_upload):
+            pdf_thread = threading.Thread(
+                target=lambda: slack_notify.post_pdf(2977, "dc_drift_bcout", first_pdf, "QA"),
+            )
+
+            def send_other_run():
+                notification_started.set()
+                result = slack_notify.notify_failure(2978, "gate", "Review")
+                notification_sent.set()
+                self.assertTrue(result[0], result[1])
+
+            notify_thread = threading.Thread(target=send_other_run)
+            pdf_thread.start()
+            self.assertTrue(upload_started.wait(5))
+            notify_thread.start()
+            self.assertTrue(notification_started.wait(5))
+            time.sleep(0.05)
+            self.assertFalse(notification_sent.is_set(), "another run interleaved inside the PDF transaction")
+            release_upload.set()
+            pdf_thread.join(timeout=5)
+            notify_thread.join(timeout=5)
+        self.assertFalse(pdf_thread.is_alive())
+        self.assertFalse(notify_thread.is_alive())
+        self.assertTrue(notification_sent.is_set())
+        self.assertGreaterEqual(len(calls), 3)
+
     def test_atomic_publication_never_exposes_empty_json(self):
         path = self.output / "state.json"
         write_json(path, {"index": 0})

@@ -817,6 +817,11 @@ def awaiting_action_blocks(
     run_s = str(int(run))
     scope = awaiting_title(int(run), st)
     detail = awaiting_stage_summary(int(run), st)
+    lane_key = {"BcIn": "bcin", "BcOut": "bcout", "Hodo": "hodo", "D5": "d5"}.get(
+        awaiting_lane_stage(int(run), st)[0], "",
+    )
+    step_for_target = str((st or {}).get("step") or "")
+    detail += "\n" + parameter_target_summary(lane_key, step_for_target, (st or {}).get("opts"))
     approve_label = f"{scope} 承認"
     revoke_label = f"{scope} 承認取消"
     approve_confirm = {
@@ -899,7 +904,8 @@ def gate_context(run: int, step: str, index: int, *, lane="") -> str:
         state = {}
     matching = state.get("step") == step and state.get("index") == index
     opts = (state.get("opts") or {}) if matching else {}
-    lines = [f"*run{run:05d}* [{lane or 'calib'}] *{stage_title(step, opts)}*"]
+    lines = [f"*run{run:05d}* [{lane or 'calib'}] *{stage_title(step, opts)}*",
+             parameter_target_summary(lane, step, opts)]
     plan = (state.get("plan") or {}).get("steps") or []
     following = plan[index + 1] if matching and index + 1 < len(plan) else None
     if step == "hodo_hdphc":
@@ -977,8 +983,50 @@ def step_can_repeat_resi(step: str, opts: dict[str, Any] | None = None) -> bool:
 
 
 #_____________________________________________________________________________
+def parameter_target_summary(lane: str, step: str, opts=None) -> str:
+    """Name the calibration parameter family affected by this stage."""
+    lane = str(lane or "").lower()
+    suffix = "K" if (opts or {}).get("kaon") else "Pi"
+    if lane == "hodo":
+        target = {
+            "hodo_hdprm": f"HDPRM/HodoParam_runXXXXX_{suffix}",
+            "hodo_t0": f"HDPRM/HodoParam_runXXXXX_{suffix}（BH2 T0行）",
+            "hodo_hdphc": f"HDPHC/HodoPHCParam_runXXXXX_{suffix}",
+        }.get(step)
+    elif lane in ("bcin", "bcout"):
+        chamber = "BLC1" if lane == "bcin" else "BLC2"
+        target = {
+            "dc_t0": f"DCTDC/DCTdcParam_runXXXXX_{suffix}",
+            "dc_drift": f"DCDRFT/DCDriftParam_runXXXXX_{suffix}.root",
+            "dc_ch_resi": f"DCGEO/DCGeomParam_runXXXXX_{suffix}（{chamber} Ofs）",
+            "dc_resi": f"DCGEO/DCGeomParam_runXXXXX_{suffix}（{chamber} Ofs）",
+            "dc_reso": f"DCGEO/DCGeomParam_runXXXXX_{suffix}（{chamber} Res）",
+        }.get(step)
+    elif lane == "d5":
+        target = f"DCGEO/DCGeomParam_runXXXXX_{suffix}（BLC1位置補正）"
+    else:
+        target = None
+    return f"更新対象: {target}" if target else "更新対象: sessionで指定された較正パラメータ"
+
+
+#_____________________________________________________________________________
+def _resendable_qa(run: int, hold_id: str, reason: str, step: str):
+    match = re.search(r"\bqa_exec_id=([A-Za-z0-9_]+)", str(reason or ""))
+    if not match or not hold_id:
+        return None
+    from . import qa_delivery
+    ok, _message, _state, _lane, bundle = qa_delivery.held_qa_resend(
+        int(run), str(hold_id), match[1],
+    )
+    if not ok or bundle is None:
+        return None
+    manifest, paths = bundle
+    return match[1], manifest, paths
+
+
 def step_gate_action_blocks(
     run: int, step: str, index: int, hold_id: str = "", opts=None,
+    *, lane: str = "",
 ) -> list[dict[str, Any]]:
     """Block Kit Proceed / Refit / Stop after a successful dispatch step."""
     run_s = str(int(run))
@@ -991,7 +1039,7 @@ def step_gate_action_blocks(
             "text": {
                 "type": "mrkdwn",
                 "text": (
-                    gate_context(int(run), step_s, int(index))
+                    gate_context(int(run), step_s, int(index), lane=lane)
                     + "\n【確認待ち】更新・評価が完了しました。対象PDFを確認して操作を選んでください。"
                 ),
             },
@@ -1131,7 +1179,31 @@ def exit_check_action_blocks(
         },
     }
     if "qa_delivery_failed:" in reason:
-        return [section]
+        resend = _resendable_qa(int(run), hold_s, reason, step_s)
+        if not resend:
+            return [section]
+        exec_id, _manifest, _paths = resend
+        scope = f"run{run_s} {lane or 'calib'} {stage_title(step_s)}"
+        section["text"]["text"] += (
+            "\n封印済みPDFだけを再送します。再decode・fit・パラメータ更新はしません。"
+            "届いた後に、次へ進むか手直しする操作を別に表示します。"
+        )
+        return [section, {
+            "type": "actions",
+            "block_id": f"calib_qa_resend_{run_s}_{int(index)}",
+            "elements": [{
+                "type": "button",
+                "action_id": "calib_qa_resend",
+                "text": {"type": "plain_text", "text": f"{scope[:45]} QA PDF再送"},
+                "value": f"{run_s}:{hold_s}:{exec_id}",
+                "confirm": {
+                    "title": {"type": "plain_text", "text": f"{scope[:70]} QAを再送"},
+                    "text": {"type": "mrkdwn", "text": f"結果ID `{exec_id}` の封印済みPDFを再投稿します。較正処理やパラメータは変更しません。"},
+                    "confirm": {"type": "plain_text", "text": "PDFだけ再送"},
+                    "deny": {"type": "plain_text", "text": "戻る"},
+                },
+            }],
+        }]
 
     blocks = [
         section,
@@ -1295,6 +1367,7 @@ def notify_step_gate_slack(
         key = f"{key}:noid"
     blocks = step_gate_action_blocks(
         int(run), step_s, int(index), hold_id=hold_s, opts=opts,
+        lane=calib_lanes.active_lane(),
     )
     text = blocks[0]["text"]["text"]
     return slack_notify.try_notify_failure(

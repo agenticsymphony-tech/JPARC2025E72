@@ -11,6 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+from functools import wraps
 from pathlib import Path
 from typing import Any, Optional
 
@@ -54,6 +55,26 @@ def _exc_message(prefix: str, exc: BaseException) -> str:
 
 
 #_____________________________________________________________________________
+def outbound_lock_path() -> Path:
+    """One shared lock serializes complete Slack send transactions across runs and hosts."""
+    return Path(config.OUTPUT_DIR) / "calib" / ".slack_outbound"
+
+
+#_____________________________________________________________________________
+def outbound_transaction():
+    """Lock one complete Slack write transaction across processes and hosts."""
+    return locked_path(outbound_lock_path())
+
+
+def serialized_outbound(function):
+    """Run Slack writes through the shared cross-process send gate."""
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        with outbound_transaction():
+            return function(*args, **kwargs)
+    return wrapped
+
+
 def state_path(run: int) -> Path:
     return Path(config.OUTPUT_DIR) / "calib" / f"run{run:05d}" / STATE_NAME
 
@@ -83,6 +104,7 @@ def save_state(run: int, data: dict[str, Any]) -> bool:
 
 
 #_____________________________________________________________________________
+@serialized_outbound
 def _api(
     method: str,
     token: str,
@@ -187,6 +209,7 @@ def begin_run_attempt(run: int) -> tuple[bool, str]:
 
 
 #_____________________________________________________________________________
+@serialized_outbound
 def ensure_run_thread(
     run: int,
     text: str,
@@ -238,6 +261,7 @@ def ensure_run_thread(
 
 
 #_____________________________________________________________________________
+@serialized_outbound
 def _upload_pdf(
     token: str,
     channel_id: str,
@@ -301,6 +325,7 @@ def post_key(mode: str, particle_suffix: str, pdf_name: str) -> str:
 
 
 #_____________________________________________________________________________
+@serialized_outbound
 def post_pdf(
     run: int,
     mode: str,
@@ -396,6 +421,10 @@ def post_hodo_qa(
             caption += f"\nT0 raw Fit範囲: {meta.get('input_t0_fit_window_ns')} ns（Web手動設定を優先）"
         if mode == "hdphc":
             caption += f"\nBHT/BH2主ピーク評価: {meta.get('input_peak_window_ns')} ns / raw Fit: {meta.get('input_fit_time_windows_ns', {})}（全hit数・範囲外も監査）"
+    if meta.get("fit_rc") == 1:
+        caption += "\n【fit失敗】このPDFは失敗時に得られた診断QAです。後続処理へは進みません。"
+    elif meta.get("fit_rc") == 3 and mode != "hdphc":
+        caption += "\n【要確認】fitまたは更新に要確認があります。QAを確認してから操作してください。"
     if mode == "hdphc":
         round_i = meta.get("hdphc_round")
         total = meta.get("hdphc_rounds")
@@ -521,6 +550,7 @@ def review_blocks(blocks):
 
 
 #_____________________________________________________________________________
+@serialized_outbound
 def notify_failure(
     run: int,
     key: str,
@@ -607,6 +637,7 @@ def try_notify_failure(
 
 
 #_____________________________________________________________________________
+@serialized_outbound
 def update_failure_message(
     run: int,
     key: str,
@@ -666,6 +697,7 @@ def try_update_failure_message(
 
 
 #_____________________________________________________________________________
+@serialized_outbound
 def try_update_archived_failure_message(
     run: int, history_index: int, key: str, text: str,
     *, blocks: list | None = None,

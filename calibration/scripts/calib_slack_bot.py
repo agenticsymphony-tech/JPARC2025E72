@@ -44,6 +44,7 @@ from common.lib import (  # noqa: E402
     phc_range_gate,
     runner,
     slack_bot_ensure,
+    slack_notify,
 )
 
 
@@ -93,6 +94,51 @@ def handle_calib_request(bot_cfg, user_id, channel_id, text):
             calib_ops.record_op(run, op, user_id, request_key=request_key)
     prefix = f"run{run:05d} {op}: "
     return ok, prefix + message, False
+
+
+#_____________________________________________________________________________
+def handle_qa_resend(bot_cfg, user_id, channel_id, value):
+    """Resend one held stage's sealed PDF; post choices only after delivery succeeds."""
+    from common.lib import calib_approval, qa_delivery, slack_notify
+
+    if not calib_ops.user_channel_allowed(bot_cfg, user_id, channel_id):
+        return False, "not allowed for this user/channel"
+    parts = str(value or "").split(":", 2)
+    if len(parts) != 3:
+        return False, "invalid QA resend request; use the latest review message"
+    try:
+        run = int(parts[0])
+    except ValueError:
+        return False, "invalid run number in QA resend request"
+    hold_id, exec_id = parts[1], parts[2]
+    valid, message, state, lane, bundle = qa_delivery.held_qa_resend(run, hold_id, exec_id)
+    if not valid or state is None or bundle is None:
+        return False, message
+    manifest, paths = bundle
+    posted, post_message = qa_delivery.post_sealed_qa(run, manifest, paths)
+    if not posted:
+        return False, f"QA PDF再送失敗: {post_message}。次へ進む操作は出していません。"
+
+    hold = state.get("hold") or {}
+    step = str(hold.get("step") or "?")
+    index = int(hold.get("index") or 0)
+    if calib_approval.continue_block_reason(run, hold):
+        return False, f"PDFは再送しましたが、このholdの続行条件が満たされません: {post_message}"
+    blocks = calib_approval.step_gate_action_blocks(
+        run, step, index, hold_id=hold_id, opts=state.get("opts"), lane=lane,
+    )
+    title = f"*run{run:05d}* [{lane or 'calib'}] *{calib_approval.stage_title(step, state.get('opts'))}*"
+    blocks[0]["text"]["text"] = (
+        title + "\n" + calib_approval.parameter_target_summary(lane, step, state.get("opts"))
+        + f"\n【QA PDF再送完了】結果ID `{exec_id}` の封印済みQAを再投稿しました。"
+        "この投稿は次へ進む・手直し・停止の判断用です。"
+    )
+    sent, decision_message, _created = slack_notify.notify_failure(
+        run, f"qa_resend_decision:{exec_id}", blocks[0]["text"]["text"], blocks=blocks,
+    )
+    if not sent:
+        return False, f"PDFは再送しましたが、判断ボタンの投稿に失敗しました: {decision_message}"
+    return True, f"QA PDFを再送しました。新しい判断投稿で次の操作を選んでください。{post_message}"
 
 
 #_____________________________________________________________________________
@@ -217,6 +263,21 @@ def build_app(bot_cfg):
     app.action("calib_phc_go")(_button_action("phc-go"))
     app.action("calib_phc_finish")(_button_action("phc-finish"))
 
+    @app.action("calib_qa_resend")
+    def qa_resend_action(ack, body, respond):
+        ack()
+        user = body.get("user") or {}
+        user_id = str(user.get("id") or "") if isinstance(user, dict) else str(user or "")
+        channel = body.get("channel") or {}
+        channel_id = str(channel.get("id") or "") if isinstance(channel, dict) else str(channel or "")
+        actions = body.get("actions") or []
+        value = str(actions[0].get("value") or "") if actions and isinstance(actions[0], dict) else ""
+        ok, message = handle_qa_resend(bot_cfg, user_id, channel_id, value)
+        if ok:
+            respond(text=message, replace_original=True)
+        else:
+            respond(text=message, response_type="ephemeral")
+
     @app.action("calib_phc_custom")
     def phc_custom_open(ack, body, client):
         ack()
@@ -326,7 +387,8 @@ def build_app(bot_cfg):
         text = f"run{run:05d} phc-range: {message}"
         runner.info(text)
         try:
-            client.chat_postMessage(channel=user_id, text=text)
+            with slack_notify.outbound_transaction():
+                client.chat_postMessage(channel=user_id, text=text)
         except Exception:
             runner.warn(f"phc modal DM failed; {text}")
         if not ok:
