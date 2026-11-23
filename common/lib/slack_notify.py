@@ -6,6 +6,7 @@ Uses chat.postMessage and the current file upload API (getUploadURLExternal).
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -334,11 +335,18 @@ def post_pdf(
             if not ok or not thread_ts:
                 return False, msg
 
-            ok, msg = _upload_pdf(
-                cfg["token"], cfg["channel_id"], thread_ts, pdf_path, caption,
-            )
+            ok = False
+            msg = "PDF upload was not attempted"
+            for attempt in range(2):
+                ok, msg = _upload_pdf(
+                    cfg["token"], cfg["channel_id"], thread_ts, pdf_path, caption,
+                )
+                if ok:
+                    break
+                if attempt == 0:
+                    time.sleep(1)
             if not ok:
-                return False, msg
+                return False, f"PDF upload failed after 2 attempts: {msg}"
 
             state = load_state(run)
             posts = state.setdefault("posts", {})

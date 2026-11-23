@@ -1044,7 +1044,7 @@ def exit_check_detail(reason: str) -> str:
     if "stale_input:" in reason:
         detail += "\n入力が古いため fit 未実行・今回の QA PDF は未生成です。次へ進む操作は無効です。Refit で decode から再実行してください。"
     elif "qa_delivery_failed:" in reason:
-        detail += "\nQA PDF の送信・作成確認に失敗しました。パラメータ更新済みの場合があります。再送と再計算を区別してください。"
+        detail += "\n【QA図の投稿失敗】PDFの作成またはSlackへの投稿を再試行しても確認できませんでした。QAを確認できるまでボタンは表示しません。パラメータ更新済みの場合があるため、再送と再計算を区別してください。"
     return detail
 
 
@@ -1060,19 +1060,23 @@ def exit_check_action_blocks(
     value = f"{run_s}:{hold_s}" if hold_s else run_s
     lane_label = f"[{lane}] " if lane else ""
     detail = exit_check_detail(reason)
-    blocks = [
-        {
-            "type": "section",
-            "text": {
-                "type": "mrkdwn",
-                "text": (
-                    gate_context(int(run), step_s, int(index), lane=lane)
-                    + f"\n【要確認・停止中】\n{detail}"
-                    + ("\n次へ進む操作はありません。原因を解決して『手直ししてやり直し』を選んでください。"
-                       if continue_block_reason(int(run), {"reason": reason}) else "")
-                ),
-            },
+    section = {
+        "type": "section",
+        "text": {
+            "type": "mrkdwn",
+            "text": (
+                gate_context(int(run), step_s, int(index), lane=lane)
+                + f"\n【要確認・停止中】\n{detail}"
+                + ("\n次へ進む操作はありません。原因を解決して『手直ししてやり直し』を選んでください。"
+                   if continue_block_reason(int(run), {"reason": reason}) else "")
+            ),
         },
+    }
+    if "qa_delivery_failed:" in reason:
+        return [section]
+
+    blocks = [
+        section,
         {
             "type": "actions",
             "block_id": f"calib_exit_check_{run_s}_{int(index)}",
@@ -1103,8 +1107,6 @@ def exit_check_action_blocks(
 
     if any(marker in reason for marker in ("stale_input:", "phc_no_update:", "phc_score_invalid:", "write_blocked:", "phc_round_missing:")):
         blocks[1]["elements"].pop(0)
-    elif "qa_delivery_failed:" in reason:
-        blocks[1]["elements"][0]["text"]["text"] = "再送を確認して次へ"
     if step_s in ("hodo_hdprm", "hodo_t0"):
         blocks.append(mip_web_link_block(int(run), mode="t0" if step_s == "hodo_t0" else "hdprm"))
     return blocks

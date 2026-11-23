@@ -161,6 +161,78 @@ class SlackNotifyUnitTests(unittest.TestCase):
         self.assertEqual(state["thread_ts"], "111.222")
         self.assertIn("hdprm|Pi|run00001_hodo_hdprm_Pi.pdf", state["posts"])
 
+    def test_post_pdf_retries_upload_once(self):
+        pdf = self.out / "img/run00003/retry.pdf"
+        pdf.parent.mkdir(parents=True, exist_ok=True)
+        pdf.write_bytes(b"%PDF")
+        with mock.patch.object(
+            self.sn, "ensure_run_thread", return_value=(True, "thread", "1.2"),
+        ), mock.patch.object(
+            self.sn, "_upload_pdf",
+            side_effect=[(False, "timeout"), (True, "uploaded retry.pdf")],
+        ) as upload, mock.patch.object(self.sn.time, "sleep") as sleep:
+            ok, msg = self.sn.post_pdf(
+                3, "hdprm", pdf, "cap", config_path=self.cfg,
+            )
+        self.assertTrue(ok, msg)
+        self.assertEqual(upload.call_count, 2)
+        sleep.assert_called_once_with(1)
+        state = json.loads(self.sn.state_path(3).read_text())
+        self.assertEqual(len(state["posts"]), 1)
+
+    def test_post_pdf_reports_failure_after_two_attempts(self):
+        pdf = self.out / "img/run00004/fail.pdf"
+        pdf.parent.mkdir(parents=True, exist_ok=True)
+        pdf.write_bytes(b"%PDF")
+        with mock.patch.object(
+            self.sn, "ensure_run_thread", return_value=(True, "thread", "1.2"),
+        ), mock.patch.object(
+            self.sn, "_upload_pdf", return_value=(False, "upload unavailable"),
+        ) as upload, mock.patch.object(self.sn.time, "sleep"):
+            ok, msg = self.sn.post_pdf(
+                4, "hdprm", pdf, "cap", config_path=self.cfg,
+            )
+        self.assertFalse(ok)
+        self.assertIn("after 2 attempts", msg)
+        upload.assert_called()
+        self.assertEqual(upload.call_count, 2)
+        self.assertFalse(self.sn.state_path(4).exists())
+
+    def test_pdf_upload_completes_before_action_message(self):
+        calls = []
+
+        def fake_api(method, token, payload, as_json=True):
+            calls.append((method, payload))
+            if method == "chat.postMessage":
+                return True, {"ok": True, "ts": "111.222"}, "ok"
+            if method == "files.getUploadURLExternal":
+                return True, {"ok": True, "upload_url": "http://127.0.0.1/upload", "file_id": "F1"}, "ok"
+            if method == "files.completeUploadExternal":
+                return True, {"ok": True}, "ok"
+            return False, {}, f"unexpected {method}"
+
+        pdf = self.out / "img/run00007/ordered.pdf"
+        pdf.parent.mkdir(parents=True, exist_ok=True)
+        pdf.write_bytes(b"%PDF")
+        with mock.patch.object(self.sn, "_api", side_effect=fake_api), \
+             mock.patch("urllib.request.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.status = 200
+            ok_pdf, msg_pdf = self.sn.post_pdf(
+                7, "hdprm", pdf, "QA", config_path=self.cfg,
+            )
+            self.assertTrue(ok_pdf, msg_pdf)
+            ok_button, msg_button, _ = self.sn.notify_failure(
+                7, "step_gate:0:hdprm", "Review QA",
+                config_path=self.cfg,
+                blocks=[{"type": "actions", "elements": []}],
+            )
+        self.assertTrue(ok_button, msg_button)
+        upload_index = next(i for i, (m, _p) in enumerate(calls)
+                            if m == "files.completeUploadExternal")
+        action_index = next(i for i, (m, payload) in enumerate(calls)
+                            if m == "chat.postMessage" and payload.get("blocks"))
+        self.assertLess(upload_index, action_index)
+
     def test_post_failure_does_not_raise(self):
         def boom(*_a, **_k):
             return False, {}, "Slack chat.postMessage: channel_not_found"
