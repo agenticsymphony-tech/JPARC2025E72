@@ -95,6 +95,49 @@ class AutomaticCalibrationTests(unittest.TestCase):
         self.flags.assert_not_called()
         self.assertFalse(channel_flags.open_needs_review(1))
 
+    def test_user_cleared_hdprm_channels_allow_other_valid_rows(self):
+        labels = ["KVC:seg5:tdc", "KVC:seg6:tdc", "KVC:seg7:tdc"]
+        for label in labels:
+            channel_flags.append_flag(
+                1, family="hodo", mode="hdprm", det="KVC", channel=label,
+                source="auto", reason="KVC TDC anomaly", status="needs_review",
+            )
+            channel_flags.clear_channel(
+                1, mode="hdprm", det="KVC", channel=label,
+                reason="user allowed physics-run KVC veto; low hit count",
+            )
+        with mock.patch.dict("os.environ", {"E72_CALIB_AUTO": "0"}), mock.patch.object(
+            update.calib_anomaly, "kvc_skip_counts",
+            return_value=(3, 8, labels),
+        ):
+            result = update._hdprm_skip_anomaly(
+                self.args, "KVC", self.output / "fit.root",
+            )
+        self.assertIsNone(result)
+        self.flags.assert_not_called()
+        self.assertFalse(channel_flags.open_needs_review(1, mode="hdprm"))
+
+    def test_partially_cleared_hdprm_anomaly_still_blocks(self):
+        labels = ["KVC:seg5:tdc", "KVC:seg6:tdc", "KVC:seg7:tdc"]
+        for label in labels:
+            channel_flags.append_flag(
+                1, family="hodo", mode="hdprm", det="KVC", channel=label,
+                source="auto", reason="KVC TDC anomaly", status="needs_review",
+            )
+        channel_flags.clear_channel(
+            1, mode="hdprm", det="KVC", channel=labels[0],
+            reason="only one channel reviewed",
+        )
+        with mock.patch.dict("os.environ", {"E72_CALIB_AUTO": "0"}), mock.patch.object(
+            update.calib_anomaly, "kvc_skip_counts",
+            return_value=(3, 8, labels),
+        ):
+            result = update._hdprm_skip_anomaly(
+                self.args, "KVC", self.output / "fit.root",
+            )
+        self.assertIsNotNone(result)
+        self.flags.assert_called_once()
+
     def test_restart_retires_only_automatic_findings(self):
         for channel, source in (("old-auto", "auto"), ("human-note", "human")):
             channel_flags.append_flag(1, family="hodo", mode="hdprm", det="KVC", channel=channel, source=source)

@@ -126,6 +126,22 @@ def ok(label, n, note=""):
 
 
 # -- hodoscopes --------------------------------------------------------------------
+def _hdprm_channels_cleared_by_user(run, det, labels):
+    """True only when every anomalous channel has an explicit human clear record."""
+    from common.lib import channel_flags
+
+    if not labels:
+        return False
+    latest = channel_flags.latest_by_channel(run)
+    return all(
+        (row := latest.get(("hdprm", det, str(label)))) is not None
+        and row.get("family") == "hodo"
+        and row.get("source") == "human"
+        and row.get("status") == "cleared"
+        for label in labels
+    )
+
+
 def _hdprm_skip_anomaly(a, det, path):
     """Refuse write when BAC/KVC skip ratio is high; return reason or None."""
     import uproot
@@ -144,6 +160,11 @@ def _hdprm_skip_anomaly(a, det, path):
     if reason and calib_auto.enabled():
         calib_auto.note(a.run, "hdprm_skipped_channels", det=det, bad=bad, total=total, labels=labels)
         runner.warn(f"auto {reason}; valid fits only, skipped channels retain existing parameters")
+        return None
+    if reason and _hdprm_channels_cleared_by_user(a.run, det, labels):
+        runner.warn(
+            f"user-cleared {reason}; valid fits only, skipped channels retain existing parameters"
+        )
         return None
     if reason:
         calib_anomaly.remember_check_reason(a.run, reason)
