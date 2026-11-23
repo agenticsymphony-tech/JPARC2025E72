@@ -1,0 +1,25 @@
+HODO_GROUP:
+  runs: [2177, 2178, 2179, 2180]
+  representative_run: 2177
+  calib_particle: kaon
+  hdphc_iter: 3
+
+DEFAULT:
+  calib_particle: kaon
+  beam_particle: kaon
+  momentum: 0.735
+  charge: -1
+  hodo: true
+  bcout: false
+  bcin: false
+  d5: true
+  local: true
+  force: false
+  auto: false
+  dry_run: false
+
+RUN:
+  2177: {}
+  2178: {}
+  2179: {}
+  2180: {}
