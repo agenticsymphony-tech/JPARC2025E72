@@ -339,6 +339,7 @@ class CalibCliHelpersTests(unittest.TestCase):
                 {"index": 2, "step": "dc_reso", "rc": 0},
             ],
             "plan": plan, "approval": {"subject_sha": "abc123456789"},
+            "gate_waiter": True,
         }))
         result = subprocess.run(
             [sys.executable, str(self.scripts / "ops.py"), "rewind", "105",
@@ -351,6 +352,7 @@ class CalibCliHelpersTests(unittest.TestCase):
                          ("stopped", "dc_ch_resi", 1))
         self.assertEqual([row["index"] for row in state["steps"]], [0])
         self.assertNotIn("approval", state)
+        self.assertNotIn("gate_waiter", state)
         archives = list((lane_dir / "rewind_history").glob("*.json"))
         self.assertEqual(len(archives), 1)
         archived = json.loads(archives[0].read_text())
@@ -423,7 +425,7 @@ class CalibCliHelpersTests(unittest.TestCase):
         }))
         other = run_dir / "lanes/hodo/calib_dispatch_state.json"
         other.parent.mkdir(parents=True)
-        other.write_text(json.dumps({"status": "running", "step": "hodo_hdprm"}))
+        other.write_text(json.dumps({"status": "running", "step": "hodo_hdprm", "gate_waiter": True}))
         result = subprocess.run(
             [sys.executable, str(self.scripts / "ops.py"), "rewind", "105",
              "--lane", "bcin", "--step", "dc_ch_resi"],

@@ -1391,8 +1391,6 @@ def do_rewind(cfg, lane, target_step, *, target_index=None):
             f"run{run:05d}: lane [{lane}] status={state.get('status')!r}; "
             "rewind requires status=stopped"
         )
-    if state.get("gate_waiter"):
-        runner.fail(f"run{run:05d}: lane [{lane}] still has a gate waiter")
     require_resume_plan(lane_cfg, state)
 
     plan_steps = (state.get("plan") or {}).get("steps") or []
@@ -1423,14 +1421,14 @@ def do_rewind(cfg, lane, target_step, *, target_index=None):
 
     # Rewinding one lane while another lane is active can race shared parameters.
     top_state = read_state(run, lane="")
-    if top_state and (top_state.get("status") == "running" or top_state.get("gate_waiter")):
+    if top_state and top_state.get("status") in ("running", "held"):
         runner.fail(f"run{run:05d}: coordinator is still active")
     for other_path in iter_lane_state_paths(run):
         other_lane = other_path.parent.name
         if other_lane == lane:
             continue
         other_state = read_state_file(other_path) or {}
-        if other_state.get("status") in ("running", "held") or other_state.get("gate_waiter"):
+        if other_state.get("status") in ("running", "held"):
             runner.fail(
                 f"run{run:05d}: lane [{other_lane}] is "
                 f"{other_state.get('status') or 'active'}; stop/resolve it first"
