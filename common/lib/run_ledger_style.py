@@ -36,6 +36,8 @@ def rules_for(sheet_id, headers, row_count=1000):
             ('^(未連携|工程別の記録あり)', 'gray'),
         ]:
             add(column, f'REGEXMATCH(TO_TEXT({cell}),"{pattern}")', shade)
+    group_cell = column_name(headers.index('Hodoグループ'))+'2'
+    add(headers.index('Hodoグループ'), f'LEN(TO_TEXT({group_cell}))>0', 'calibration')
     usage_cell = '$'+column_name(headers.index('用途'))+'2'
     for usage, shade in [('Physics', 'physics'), ('較正', 'calibration'), ('その他', 'white'), ('不明', 'gray')]:
         for header in ('run番号', 'タイトル'):
