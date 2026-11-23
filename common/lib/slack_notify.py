@@ -160,6 +160,32 @@ def _archive_active_thread(state: dict[str, Any]) -> None:
 
 
 #_____________________________________________________________________________
+def begin_run_attempt(run: int) -> tuple[bool, str]:
+    """Archive the previous Slack thread before a fresh calibration attempt."""
+    path = state_path(run)
+    try:
+        with locked_path(path):
+            if not path.is_file():
+                return True, "no previous Slack thread"
+            state = load_state(run)
+            has_active_state = any((
+                state.get("thread_ts"),
+                state.get("channel_id"),
+                state.get("posts"),
+                state.get("failures"),
+            ))
+            if not has_active_state:
+                return True, "no previous Slack thread"
+            _archive_active_thread(state)
+            state.pop("header_status", None)
+            if not save_state(run, state):
+                return False, "Slack thread state save failed"
+            return True, "previous Slack thread archived"
+    except _NOTIFY_TRANSPORT_ERRORS as exc:
+        return False, _exc_message("begin_run_attempt", exc)
+
+
+#_____________________________________________________________________________
 def ensure_run_thread(
     run: int,
     text: str,

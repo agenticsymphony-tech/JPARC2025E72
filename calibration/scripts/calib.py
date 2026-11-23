@@ -46,6 +46,7 @@ from common.lib import (  # noqa: E402
     hodo_btof_monitor,
     runner,
     slack_bot_ensure,
+    slack_notify,
 )
 
 CHOICE_CONTINUE = "continue"
@@ -431,6 +432,10 @@ def restart_from_beginning(a, calib_particle, steps, target, *, max_iter=10, hdp
         blockers = restart_blockers(run, cd.collect_lane_statuses(run))
         if blockers:
             runner.fail(f"run{run:05d}: active workers on lane(s) {sorted(blockers)}; cannot restart")
+        thread_ok, thread_message = slack_notify.begin_run_attempt(run)
+        if not thread_ok:
+            runner.fail(f"run{run:05d}: cannot start a separate Slack thread: {thread_message}")
+        runner.info(f"run{run:05d}: Slack thread boundary: {thread_message}")
         cd.clear_dispatch_state(run)
         cd.reset_progress(run)
         cd.append_progress(run, "restart", status="cleared")
@@ -746,6 +751,10 @@ def main():
     for i, raw in enumerate(cfg["steps"]):
         cd.normalize_step(raw, i)
     if not a.dry_run:
+        thread_ok, thread_message = slack_notify.begin_run_attempt(a.run)
+        if not thread_ok:
+            runner.fail(f"run{a.run:05d}: cannot start a separate Slack thread: {thread_message}")
+        runner.info(f"run{a.run:05d}: Slack thread boundary: {thread_message}")
         cd.reset_progress(a.run)
         cd.append_progress(a.run, "start", status="running")
     _maybe_ensure_slack_bot(a, cfg)
