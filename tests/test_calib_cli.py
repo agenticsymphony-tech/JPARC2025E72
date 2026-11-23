@@ -371,6 +371,42 @@ class CalibCliHelpersTests(unittest.TestCase):
         self.assertIn("--only resi", resumed.stdout)
         self.assertIn("--bcin", resumed.stdout)
 
+    def test_ops_rewind_selects_first_of_repeated_d5_steps(self):
+        run_dir = self.root / "out/calib/run00105"
+        lane_dir = run_dir / "lanes/d5"
+        lane_dir.mkdir(parents=True)
+        session = (
+            "run: 105\ncalib_particle: pion\nforce: false\nlocal: false\n"
+            "max_iter: 10\nsteps:\n  - d5_pass: {pass: 1}\n"
+            "  - d5_pass: {pass: 2}\n"
+        )
+        (run_dir / "calib_session.yml").write_text(session)
+        (lane_dir / "session.yml").write_text(session)
+        plan = {
+            "calib_particle": "pion", "force": False, "kaon": False,
+            "local": False, "max_iter": 10,
+            "steps": [
+                {"name": "d5_pass", "opts": {"pass": 1}},
+                {"name": "d5_pass", "opts": {"pass": 2}},
+            ],
+        }
+        state_path = lane_dir / "calib_dispatch_state.json"
+        state_path.write_text(json.dumps({
+            "run": 105, "status": "stopped", "finished": False,
+            "step": "d5_pass", "index": 1, "opts": {"pass": 2}, "rc": 1,
+            "steps": [{"index": 0, "step": "d5_pass", "rc": 0}],
+            "plan": plan,
+        }))
+        result = subprocess.run(
+            [sys.executable, str(self.scripts / "ops.py"), "rewind", "105",
+             "--lane", "d5", "--step", "d5_pass", "--index", "0"],
+            capture_output=True, text=True, env=self.env, timeout=15, cwd=str(self.root),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        state = json.loads(state_path.read_text())
+        self.assertEqual(state["index"], 0)
+        self.assertEqual(state["opts"], {"pass": 1})
+
     def test_ops_rewind_refuses_when_another_lane_is_live(self):
         run_dir = self.root / "out/calib/run00105"
         lane_dir = run_dir / "lanes/bcin"

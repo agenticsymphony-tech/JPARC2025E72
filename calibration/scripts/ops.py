@@ -64,6 +64,8 @@ def parse_args():
     p.add_argument("--lane", choices=("hodo", "bcin", "bcout", "d5"),
                    help="resume/rewind: operate on one lane only")
     p.add_argument("--step", help="rewind: target step name in the lane plan")
+    p.add_argument("--index", type=int,
+                   help="rewind: occurrence index when the step is repeated")
     p.add_argument("--local", action="store_true",
                    help="resume: myrun --local")
     p.add_argument("--dry", "--dry-run", dest="dry_run", action="store_true",
@@ -95,7 +97,7 @@ def main():
         if not a.lane or not a.step:
             runner.fail("rewind requires --lane and --step")
         _, cfg = resolve_cfg(a.run)
-        cd.do_rewind(cfg, a.lane, a.step)
+        cd.do_rewind(cfg, a.lane, a.step, target_index=a.index)
 
     if a.command == "hold":
         reason = a.reason

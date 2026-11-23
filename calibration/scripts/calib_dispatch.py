@@ -1372,7 +1372,7 @@ def do_revoke(cfg, reason, expected_subject_sha=None):
 
 
 #_____________________________________________________________________________
-def do_rewind(cfg, lane, target_step):
+def do_rewind(cfg, lane, target_step, *, target_index=None):
     """Archive and rewind one stopped lane to a named step."""
     run = int(cfg["run"])
     lane = str(lane or "").strip()
@@ -1400,12 +1400,18 @@ def do_rewind(cfg, lane, target_step):
         index for index, row in enumerate(plan_steps)
         if isinstance(row, dict) and row.get("name") == target_step
     ]
-    if len(target_indices) != 1:
+    if target_index is None:
+        if len(target_indices) != 1:
+            runner.fail(
+                f"run{run:05d}: step {target_step!r} occurs {len(target_indices)} "
+                f"times in lane [{lane}] plan; specify --index"
+            )
+        target_index = target_indices[0]
+    elif target_index not in target_indices:
         runner.fail(
-            f"run{run:05d}: step {target_step!r} must occur exactly once "
-            f"in lane [{lane}] plan; found {len(target_indices)}"
+            f"run{run:05d}: index {target_index} is not a {target_step!r} "
+            f"step in lane [{lane}] plan"
         )
-    target_index = target_indices[0]
     current_index = state.get("index")
     if not isinstance(current_index, int) or current_index < 0:
         runner.fail(f"run{run:05d}: invalid current lane index {current_index!r}")
