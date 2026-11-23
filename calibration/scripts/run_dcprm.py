@@ -131,7 +131,7 @@ def do_drift(run, suffix, args):
     root = runner.input_root(run, chamber(args), suffix, args.force)
     session = _dc_session(run, suffix, args, "drift", root)
     if not args.debug:
-        blocked, reason = calib_approval.write_blocked(run)
+        blocked, reason = calib_approval.write_blocked(run, mode="drift")
         if blocked:
             runner.warn(f"drift param write blocked: {reason}")
             return after_qa_slack(
@@ -141,7 +141,7 @@ def do_drift(run, suffix, args):
     rc = runner.EXIT_SKIP if args.debug else runner.EXIT_OK
     with (exclusive_param_lock(drift_path) if not args.debug else nullcontext()):
         if not args.debug:
-            blocked, reason = calib_approval.write_blocked(run)
+            blocked, reason = calib_approval.write_blocked(run, mode="drift")
             if blocked:
                 runner.warn(f"drift param write blocked: {reason}")
                 return runner.EXIT_CHECK

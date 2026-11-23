@@ -112,6 +112,48 @@ class WriteBlockedTests(unittest.TestCase):
         self.assertTrue(reason.startswith("write_blocked:"))
         self.assertIn("needs_review", reason)
 
+    def test_do_drift_ignores_hodo_channel_flags(self):
+        from contextlib import nullcontext
+        from common.lib import channel_flags
+        from calibration.scripts import run_dcprm
+
+        channel_flags.append_flag(
+            7,
+            family="hodo",
+            mode="hdprm",
+            det="KVC",
+            channel="KVC:seg6:tdc",
+            source="human",
+            reason="physics-run KVC veto; low hit count accepted",
+            status="needs_review",
+        )
+        args = mock.Mock(
+            debug=False, force=False, kaon=True, bcin=False, bcout=True,
+            all=False,
+        )
+        with mock.patch.object(
+            self.runner, "require_bins", return_value=("BLC_DRFT",),
+        ), mock.patch.object(
+            self.runner, "input_root", return_value=Path("/tmp/input.root"),
+        ), mock.patch.object(
+            run_dcprm, "_dc_session", return_value={},
+        ), mock.patch.object(
+            run_dcprm.dc_qa_slack, "param_path", return_value=self.out / "drift.root",
+        ), mock.patch.object(
+            run_dcprm, "exclusive_param_lock", return_value=nullcontext(),
+        ), mock.patch.object(
+            self.runner, "backup_file",
+        ), mock.patch.object(
+            self.runner, "sh", return_value=(0, ""),
+        ) as sh, mock.patch(
+            "common.lib.calib_anomaly.drift_graph_anomaly", return_value=None,
+        ), mock.patch.object(
+            run_dcprm, "after_qa_slack", side_effect=lambda *a, **k: a[3],
+        ):
+            rc = run_dcprm.do_drift(7, "K", args)
+        self.assertEqual(rc, self.runner.EXIT_OK)
+        sh.assert_called_once()
+
     def test_do_drift_blocked_when_held(self):
         from calibration.scripts import run_dcprm
 

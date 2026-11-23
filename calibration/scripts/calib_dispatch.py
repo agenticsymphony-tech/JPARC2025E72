@@ -1270,7 +1270,12 @@ def do_approve(cfg, note, via, user_id, expected_subject_sha=None):
             f"refit/resume dependents before approve"
         )
     from common.lib import channel_flags
-    open_flags = channel_flags.open_needs_review(cfg["run"])
+    open_flags = []
+    if "hodo" in required_lanes:
+        open_flags = [
+            row for row in channel_flags.open_needs_review(cfg["run"])
+            if row.get("family") == "hodo"
+        ]
     if open_flags:
         runner.fail(
             f"run{cfg['run']:05d}: {len(open_flags)} channel(s) still "

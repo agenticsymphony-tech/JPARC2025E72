@@ -193,6 +193,44 @@ class LaneSemanticsTests(unittest.TestCase):
         self.assertEqual(st.get("status"), "approved")
         self.assertIsNone(self.cd.read_state(run, lane=""))
 
+    def test_bcin_approval_ignores_open_hodo_channel_flags(self):
+        from common.lib import channel_flags
+
+        run = 17
+        self._write_lane(run, "bcin", {
+            "status": "awaiting_final_approval",
+            "finished": True,
+            "run": run,
+            "unverified": [],
+            "plan": {"steps": [{"name": "dc_reso", "opts": {"bcin": True}}]},
+            "session": {"calib_particle": "kaon"},
+        })
+        channel_flags.append_flag(
+            run,
+            family="hodo",
+            mode="hdprm",
+            det="KVC",
+            channel="KVC:seg6:tdc",
+            source="human",
+            reason="physics-run KVC veto; low hit count accepted",
+            status="needs_review",
+        )
+        with mock.patch.object(
+            self.cd.calib_approval, "build_subject",
+            return_value={"ok": True, "missing": []},
+        ), mock.patch.object(
+            self.cd.calib_approval, "subject_missing", return_value=[],
+        ), mock.patch.object(
+            self.cd.calib_approval, "subject_sha", return_value="abcd" * 4,
+        ), mock.patch.object(
+            self.cd.calib_approval, "append_approval_journal",
+        ):
+            with self.assertRaises(SystemExit) as caught:
+                self.cd.do_approve({"run": run}, None, "cli", None, None)
+        self.assertEqual(caught.exception.code, 0)
+        state = self.cd.read_state(run, lane="bcin")
+        self.assertEqual(state.get("status"), "approved")
+
     def test_resume_lane_uses_lane_session_plan(self):
         """Top session may list all lanes; resume must match lane session plan."""
         run = 16
