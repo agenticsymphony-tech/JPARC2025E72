@@ -94,6 +94,34 @@ def parse_args():
 
 
 #_____________________________________________________________________________
+def add_hodo_group_config(steps, group_config):
+    """Attach a shared Hodo input group to the Hodo stage only."""
+    if not group_config:
+        return list(steps)
+    return [
+        {"hodo": {"group_config": str(group_config)}} if step == "hodo" else step
+        for step in steps
+    ]
+
+
+#_____________________________________________________________________________
+def steps_for_args(a, *, hdphc_iter, max_iter):
+    steps, target = cs.steps_from_flags(
+        hodo=a.hodo, bcout=a.bcout, bcin=a.bcin, d5=a.d5,
+    )
+    if a.list_entry is not None:
+        steps = add_hodo_group_config(
+            steps, getattr(a, "hodo_group_config", None),
+        )
+    if a.list_entry is not None and a.auto:
+        steps = [
+            {"hodo": {"hdphc_iter": hdphc_iter}} if step == "hodo" else step
+            for step in steps
+        ]
+    return steps, target
+
+
+#_____________________________________________________________________________
 def announce_chain(run, calib_particle, steps):
     """Short launch banner: calib owns create_runlist / UserParam start."""
     step_names = []
@@ -571,12 +599,7 @@ def run_one_from_opts(run, opts, *, cli_local=False):
         bcin=opts.get("bcin", False),
         d5=opts.get("d5", False),
     )
-    group_config = opts.get("hodo_group_config")
-    if group_config:
-        steps = [
-            {"hodo": {"group_config": str(group_config)}} if step == "hodo" else step
-            for step in steps
-        ]
+    steps = add_hodo_group_config(steps, opts.get("hodo_group_config"))
     announce_chain(run, calib_particle, steps)
     a = SimpleNamespace(
         run=run,
@@ -696,14 +719,9 @@ def main():
         do_init(a.run, local=a.local, dry_run=a.dry_run)
 
     calib_particle = cs.resolve_calib_particle(pion=a.pion, kaon=a.kaon)
-    steps, target = cs.steps_from_flags(
-        hodo=a.hodo, bcout=a.bcout, bcin=a.bcin, d5=a.d5,
+    steps, target = steps_for_args(
+        a, hdphc_iter=hdphc_iter, max_iter=max_iter,
     )
-    if a.list_entry is not None and a.auto:
-        steps = [
-            {"hodo": {"hdphc_iter": hdphc_iter}} if step == "hodo" else step
-            for step in steps
-        ]
     announce_chain(a.run, calib_particle, steps)
     want_lanes = calib_lanes.requested_lanes(
         cs.expand_coarse_steps(

@@ -103,6 +103,35 @@ class CalibListTests(unittest.TestCase):
         self.assertFalse(entries[2602]["hodo"])
         self.assertTrue(entries[2602]["bcin"])
 
+    def test_list_entry_keeps_hodo_group_config_on_hodo_only(self):
+        from types import SimpleNamespace
+        import calib
+
+        args = SimpleNamespace(
+            hodo=True, bcout=False, bcin=False, d5=True, auto=False,
+            list_entry={"hodo_group_config": "/tmp/htof.yml"},
+            hodo_group_config="/tmp/htof.yml",
+        )
+        steps, _target = calib.steps_for_args(
+            args, hdphc_iter=2, max_iter=10,
+        )
+        expanded = self.cs.expand_coarse_steps(steps, auto=False, hdphc_iter=2)
+        self.assertEqual(
+            expanded[0], {"hodo_hdprm": {"group_config": "/tmp/htof.yml"}},
+        )
+        self.assertEqual(
+            expanded[1], {"hodo_t0": {"group_config": "/tmp/htof.yml"}},
+        )
+        self.assertTrue(all(
+            step.get("hodo_hdphc", {}).get("group_config") == "/tmp/htof.yml"
+            for step in expanded[2:4]
+        ))
+        self.assertEqual(
+            expanded[4],
+            {"hodo_hdphc_adopt": {"adopt": "auto", "group_config": "/tmp/htof.yml"}},
+        )
+        self.assertEqual(expanded[5], "dc_t0")
+
     def test_group_config_expands_to_every_hodo_fine_step(self):
         steps = self.cs.expand_coarse_steps(
             [{"hodo": {"group_config": "/tmp/htof.yml"}}],
