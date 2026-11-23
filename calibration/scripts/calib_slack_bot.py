@@ -115,29 +115,30 @@ def handle_qa_resend(bot_cfg, user_id, channel_id, value):
     if not valid or state is None or bundle is None:
         return False, message
     manifest, paths = bundle
-    posted, post_message = qa_delivery.post_sealed_qa(run, manifest, paths)
-    if not posted:
-        return False, f"QA PDF再送失敗: {post_message}。次へ進む操作は出していません。"
+    with slack_notify.outbound_transaction():
+        posted, post_message = qa_delivery.post_sealed_qa(run, manifest, paths)
+        if not posted:
+            return False, f"QA PDF再送失敗: {post_message}。次へ進む操作は出していません。"
 
-    hold = state.get("hold") or {}
-    step = str(hold.get("step") or "?")
-    index = int(hold.get("index") or 0)
-    if calib_approval.continue_block_reason(run, hold):
-        return False, f"PDFは再送しましたが、このholdの続行条件が満たされません: {post_message}"
-    blocks = calib_approval.step_gate_action_blocks(
-        run, step, index, hold_id=hold_id, opts=state.get("opts"), lane=lane,
-    )
-    title = f"*run{run:05d}* [{lane or 'calib'}] *{calib_approval.stage_title(step, state.get('opts'))}*"
-    blocks[0]["text"]["text"] = (
-        title + "\n" + calib_approval.parameter_target_summary(lane, step, state.get("opts"))
-        + f"\n【QA PDF再送完了】結果ID `{exec_id}` の封印済みQAを再投稿しました。"
-        "この投稿は次へ進む・手直し・停止の判断用です。"
-    )
-    sent, decision_message, _created = slack_notify.notify_failure(
-        run, f"qa_resend_decision:{exec_id}", blocks[0]["text"]["text"], blocks=blocks,
-    )
-    if not sent:
-        return False, f"PDFは再送しましたが、判断ボタンの投稿に失敗しました: {decision_message}"
+        hold = state.get("hold") or {}
+        step = str(hold.get("step") or "?")
+        index = int(hold.get("index") or 0)
+        if calib_approval.continue_block_reason(run, hold):
+            return False, f"PDFは再送しましたが、このholdの続行条件が満たされません: {post_message}"
+        blocks = calib_approval.step_gate_action_blocks(
+            run, step, index, hold_id=hold_id, opts=state.get("opts"), lane=lane,
+        )
+        title = f"*run{run:05d}* [{lane or 'calib'}] *{calib_approval.stage_title(step, state.get('opts'))}*"
+        blocks[0]["text"]["text"] = (
+            title + "\n" + calib_approval.parameter_target_summary(lane, step, state.get("opts"))
+            + f"\n【QA PDF再送完了】結果ID `{exec_id}` の封印済みQAを再投稿しました。"
+            "この投稿は次へ進む・手直し・停止の判断用です。"
+        )
+        sent, decision_message, _created = slack_notify.notify_failure(
+            run, f"qa_resend_decision:{exec_id}", blocks[0]["text"]["text"], blocks=blocks,
+        )
+        if not sent:
+            return False, f"PDFは再送しましたが、判断ボタンの投稿に失敗しました: {decision_message}"
     return True, f"QA PDFを再送しました。新しい判断投稿で次の操作を選んでください。{post_message}"
 
 
