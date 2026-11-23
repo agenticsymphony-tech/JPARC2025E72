@@ -466,10 +466,16 @@ def _archived_action_status(run, key):
         short_sha = key.split(":", 1)[1]
         journal = Path(config.OUTPUT_DIR) / "calib" / f"run{int(run):05d}" / "approval_journal.jsonl"
         try:
+            latest = None
             for line in journal.read_text(encoding="utf-8").splitlines():
                 row = json.loads(line)
-                if row.get("event") == "approve" and str(row.get("subject_sha") or "").startswith(short_sha):
-                    return "承認済み（記録あり）・旧スレッドの操作は終了"
+                if (row.get("event") in ("approve", "revoke", "invalidate")
+                        and str(row.get("subject_sha") or "").startswith(short_sha)):
+                    latest = row
+            if latest and latest.get("event") == "approve":
+                return "承認済み（記録あり）・旧スレッドの操作は終了"
+            if latest and latest.get("event") in ("revoke", "invalidate"):
+                return "再実行のため承認無効・旧スレッドの操作は終了"
         except (OSError, ValueError):
             pass
     if key.startswith(("step_gate:", "exit_check:")):

@@ -75,6 +75,18 @@ class ParentStatusTests(unittest.TestCase):
         self.assertIn('停止中・処理完了のレーンあり', text.splitlines()[0])
         self.assertIn('BcIn / BLC1', text)
 
+    def test_revoked_final_approval_is_not_shown_as_approved(self):
+        journal = self.directory / "approval_journal.jsonl"
+        journal.write_text(
+            '{"event":"approve","subject_sha":"abcdef012345","lane":"bcin"}\n'
+            '{"event":"revoke","subject_sha":"abcdef012345","lane":"bcin",'
+            '"reason":"rewound to dc_ch_resi"}\n',
+            encoding="utf-8",
+        )
+        label = status._archived_action_status(2977, "awaiting_final_approval:abcdef01")
+        self.assertIn("承認無効", label)
+        self.assertNotIn("承認済み", label)
+
     def test_parent_update_uses_original_ts_and_deduplicates(self):
         self.lane('hodo')
         self.thread()

@@ -309,6 +309,95 @@ class CalibCliHelpersTests(unittest.TestCase):
             out,
         )
 
+    def test_ops_rewind_archives_state_revokes_approval_and_resumes_lane(self):
+        run_dir = self.root / "out/calib/run00105"
+        lane_dir = run_dir / "lanes/bcin"
+        lane_dir.mkdir(parents=True)
+        session = (
+            "run: 105\ncalib_particle: pion\nforce: false\nlocal: false\n"
+            "max_iter: 10\nsteps:\n  - dc_t0: {bcin: true}\n"
+            "  - dc_ch_resi: {bcin: true}\n  - dc_reso: {bcin: true}\n"
+        )
+        (run_dir / "calib_session.yml").write_text(session)
+        (lane_dir / "session.yml").write_text(session)
+        plan = {
+            "calib_particle": "pion", "force": False, "kaon": False,
+            "local": False, "max_iter": 10,
+            "steps": [
+                {"name": "dc_t0", "opts": {"bcin": True}},
+                {"name": "dc_ch_resi", "opts": {"bcin": True}},
+                {"name": "dc_reso", "opts": {"bcin": True}},
+            ],
+        }
+        state_path = lane_dir / "calib_dispatch_state.json"
+        state_path.write_text(json.dumps({
+            "run": 105, "status": "stopped", "finished": False,
+            "step": "dc_reso", "index": 2, "opts": {}, "rc": 1,
+            "steps": [
+                {"index": 0, "step": "dc_t0", "rc": 0},
+                {"index": 1, "step": "dc_ch_resi", "rc": 0},
+                {"index": 2, "step": "dc_reso", "rc": 0},
+            ],
+            "plan": plan, "approval": {"subject_sha": "abc123456789"},
+        }))
+        result = subprocess.run(
+            [sys.executable, str(self.scripts / "ops.py"), "rewind", "105",
+             "--lane", "bcin", "--step", "dc_ch_resi"],
+            capture_output=True, text=True, env=self.env, timeout=15, cwd=str(self.root),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        state = json.loads(state_path.read_text())
+        self.assertEqual((state["status"], state["step"], state["index"]),
+                         ("stopped", "dc_ch_resi", 1))
+        self.assertEqual([row["index"] for row in state["steps"]], [0])
+        self.assertNotIn("approval", state)
+        archives = list((lane_dir / "rewind_history").glob("*.json"))
+        self.assertEqual(len(archives), 1)
+        archived = json.loads(archives[0].read_text())
+        self.assertEqual((archived["step"], archived["index"]), ("dc_reso", 2))
+        journal = (run_dir / "approval_journal.jsonl").read_text()
+        self.assertIn('"event": "revoke"', journal)
+        self.assertIn('"subject_sha": "abc123456789"', journal)
+        progress = [json.loads(line) for line in (run_dir / "progress.jsonl").read_text().splitlines()]
+        self.assertEqual(progress[-1]["event"], "rewind")
+        self.assertEqual(progress[-1]["lane"], "bcin")
+
+        resumed = subprocess.run(
+            [sys.executable, str(self.scripts / "ops.py"), "resume", "105",
+             "--lane", "bcin", "--dry"],
+            capture_output=True, text=True, env=self.env, timeout=15, cwd=str(self.root),
+        )
+        self.assertEqual(resumed.returncode, 0, resumed.stderr + resumed.stdout)
+        self.assertIn("--only resi", resumed.stdout)
+        self.assertIn("--bcin", resumed.stdout)
+
+    def test_ops_rewind_refuses_when_another_lane_is_live(self):
+        run_dir = self.root / "out/calib/run00105"
+        lane_dir = run_dir / "lanes/bcin"
+        lane_dir.mkdir(parents=True)
+        session = "run: 105\nsteps:\n  - dc_ch_resi\n"
+        (run_dir / "calib_session.yml").write_text(session)
+        (lane_dir / "session.yml").write_text(session)
+        plan = {"calib_particle": "pion", "force": False, "kaon": False,
+                "local": False, "max_iter": 10,
+                "steps": [{"name": "dc_ch_resi", "opts": {}}]}
+        (lane_dir / "calib_dispatch_state.json").write_text(json.dumps({
+            "run": 105, "status": "stopped", "finished": False,
+            "step": "dc_ch_resi", "index": 0, "rc": 1, "steps": [], "plan": plan,
+        }))
+        other = run_dir / "lanes/hodo/calib_dispatch_state.json"
+        other.parent.mkdir(parents=True)
+        other.write_text(json.dumps({"status": "running", "step": "hodo_hdprm"}))
+        result = subprocess.run(
+            [sys.executable, str(self.scripts / "ops.py"), "rewind", "105",
+             "--lane", "bcin", "--step", "dc_ch_resi"],
+            capture_output=True, text=True, env=self.env, timeout=15, cwd=str(self.root),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("lane [hodo] is running", result.stderr + result.stdout)
+        self.assertFalse((lane_dir / "rewind_history").exists())
+
+
     def test_init_missing_root_dry_prints_create_0(self):
         result = subprocess.run(
             [sys.executable, str(self.scripts / "calib.py"), "105", "--init", "--dry"],

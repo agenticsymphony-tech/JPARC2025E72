@@ -7,7 +7,8 @@ Works from another terminal / cw node that shares the same paths.py:
 Usage:
   ./ops.py status  <run>
   ./ops.py stop    <run>
-  ./ops.py resume  <run> [--local] [--dry]
+  ./ops.py resume  <run> [--lane LANE] [--local] [--dry]
+  ./ops.py rewind  <run> --lane LANE --step STEP
   ./ops.py hold    <run> [reason…]
   ./ops.py decide  <run> refit|continue|resi-again [--note TEXT]
   ./ops.py approve <run> [--note TEXT]
@@ -51,7 +52,7 @@ def parse_args():
     p.add_argument(
         "command",
         choices=(
-            "status", "stop", "resume", "hold",
+            "status", "stop", "resume", "rewind", "hold",
             "decide", "approve", "revoke",
         ),
     )
@@ -60,6 +61,9 @@ def parse_args():
         "rest", nargs="*",
         help="hold: reason words; decide: refit|continue",
     )
+    p.add_argument("--lane", choices=("hodo", "bcin", "bcout", "d5"),
+                   help="resume/rewind: operate on one lane only")
+    p.add_argument("--step", help="rewind: target step name in the lane plan")
     p.add_argument("--local", action="store_true",
                    help="resume: myrun --local")
     p.add_argument("--dry", "--dry-run", dest="dry_run", action="store_true",
@@ -85,7 +89,13 @@ def main():
 
     if a.command == "resume":
         _, cfg = resolve_cfg(a.run, local=True if a.local else None)
-        cd.do_resume(cfg, a.dry_run)
+        cd.do_resume(cfg, a.dry_run, lane=a.lane)
+
+    if a.command == "rewind":
+        if not a.lane or not a.step:
+            runner.fail("rewind requires --lane and --step")
+        _, cfg = resolve_cfg(a.run)
+        cd.do_rewind(cfg, a.lane, a.step)
 
     if a.command == "hold":
         reason = a.reason

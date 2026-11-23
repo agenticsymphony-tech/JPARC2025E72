@@ -1372,6 +1372,143 @@ def do_revoke(cfg, reason, expected_subject_sha=None):
 
 
 #_____________________________________________________________________________
+def do_rewind(cfg, lane, target_step):
+    """Archive and rewind one stopped lane to a named step."""
+    run = int(cfg["run"])
+    lane = str(lane or "").strip()
+    target_step = str(target_step or "").strip()
+    if lane not in calib_lanes.LANE_ORDER:
+        runner.fail(f"run{run:05d}: unknown lane {lane!r}")
+    if not target_step:
+        runner.fail("rewind requires a target step")
+
+    lane_cfg = cfg_for_lane_resume(cfg, lane)
+    state = read_state(run, lane=lane)
+    if state is None:
+        runner.fail(f"run{run:05d}: lane [{lane}] has no state to rewind")
+    if state.get("status") != "stopped":
+        runner.fail(
+            f"run{run:05d}: lane [{lane}] status={state.get('status')!r}; "
+            "rewind requires status=stopped"
+        )
+    if state.get("gate_waiter"):
+        runner.fail(f"run{run:05d}: lane [{lane}] still has a gate waiter")
+    require_resume_plan(lane_cfg, state)
+
+    plan_steps = (state.get("plan") or {}).get("steps") or []
+    target_indices = [
+        index for index, row in enumerate(plan_steps)
+        if isinstance(row, dict) and row.get("name") == target_step
+    ]
+    if len(target_indices) != 1:
+        runner.fail(
+            f"run{run:05d}: step {target_step!r} must occur exactly once "
+            f"in lane [{lane}] plan; found {len(target_indices)}"
+        )
+    target_index = target_indices[0]
+    current_index = state.get("index")
+    if not isinstance(current_index, int) or current_index < 0:
+        runner.fail(f"run{run:05d}: invalid current lane index {current_index!r}")
+    if target_index > current_index:
+        runner.fail(
+            f"run{run:05d}: target {target_step!r} is ahead of stopped index "
+            f"{current_index}; rewind cannot advance a lane"
+        )
+
+    # Rewinding one lane while another lane is active can race shared parameters.
+    top_state = read_state(run, lane="")
+    if top_state and (top_state.get("status") == "running" or top_state.get("gate_waiter")):
+        runner.fail(f"run{run:05d}: coordinator is still active")
+    for other_path in iter_lane_state_paths(run):
+        other_lane = other_path.parent.name
+        if other_lane == lane:
+            continue
+        other_state = read_state_file(other_path) or {}
+        if other_state.get("status") in ("running", "held") or other_state.get("gate_waiter"):
+            runner.fail(
+                f"run{run:05d}: lane [{other_lane}] is "
+                f"{other_state.get('status') or 'active'}; stop/resolve it first"
+            )
+
+    path = state_path(run, lane=lane)
+    with locked_path(path):
+        # Re-read under the state lock so a concurrent resume cannot be overwritten.
+        state = read_state(run, lane=lane)
+        if not state or state.get("status") != "stopped":
+            runner.fail(f"run{run:05d}: lane [{lane}] changed while preparing rewind")
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        archive = path.parent / "rewind_history" / f"{stamp}_{secrets.token_hex(4)}.json"
+        write_json(archive, state)
+
+        approval = state.get("approval")
+        approval_sha = (approval.get("subject_sha")
+                        if isinstance(approval, dict) else None)
+        previous_step = state.get("step")
+        previous_index = current_index
+        state["status"] = "stopped"
+        state["finished"] = False
+        state["step"] = target_step
+        state["index"] = target_index
+        state["opts"] = dict((plan_steps[target_index] or {}).get("opts") or {})
+        state["rc"] = runner.EXIT_FAIL
+        state["steps"] = [
+            row for row in (state.get("steps") or [])
+            if isinstance(row, dict) and isinstance(row.get("index"), int)
+            and row["index"] < target_index
+        ]
+        state["unverified"] = [
+            index for index in (state.get("unverified") or [])
+            if isinstance(index, int) and index < target_index
+        ]
+        for key in (
+            "hold", "hold_reason", "hold_requested", "stop_requested",
+            "gate_waiter", "waiter_pid", "approval", "approval_post",
+        ):
+            state.pop(key, None)
+        state["updated_at"] = utc_now()
+        state["last_rewind"] = {
+            "from_step": previous_step, "from_index": previous_index,
+            "to_step": target_step, "to_index": target_index,
+            "archive": str(archive), "at": state["updated_at"],
+        }
+        write_state(run, state, lane=lane)
+
+    if approval_sha:
+        calib_approval.append_approval_journal(run, {
+            "event": "revoke", "subject_sha": approval_sha,
+            "lane": lane, "reason": f"rewound to {target_step}",
+        })
+    previous_lane = os.environ.get(calib_lanes.LANE_ENV)
+    os.environ[calib_lanes.LANE_ENV] = lane
+    try:
+        append_progress(
+            run, "rewind", step=target_step, index=target_index,
+            rc=runner.EXIT_FAIL, status="stopped",
+            stage=(f"{previous_step}[{previous_index}] -> "
+                   f"{target_step}[{target_index}]; archive={archive}"),
+        )
+    finally:
+        if previous_lane is None:
+            os.environ.pop(calib_lanes.LANE_ENV, None)
+        else:
+            os.environ[calib_lanes.LANE_ENV] = previous_lane
+
+    try:
+        from common.lib import calib_slack_status
+        ok, message = calib_slack_status.refresh_stale_action_messages(run)
+        if not ok:
+            runner.warn(f"run{run:05d}: old Slack actions may need manual refresh: {message}")
+    except Exception as exc:
+        runner.warn(f"run{run:05d}: Slack action refresh failed: {exc}")
+    runner.info(
+        f"run{run:05d}: lane [{lane}] archived at {archive}; "
+        f"rewound {previous_step}[{previous_index}] -> {target_step}[{target_index}]. "
+        "Resume explicitly with ops.py resume --lane."
+    )
+    sys.exit(runner.EXIT_OK)
+
+
+#_____________________________________________________________________________
 def resume_start_index(st):
     """Index to run next after a stopped state."""
     index = st.get("index")

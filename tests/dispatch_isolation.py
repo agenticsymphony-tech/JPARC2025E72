@@ -82,7 +82,11 @@ def populate_dispatch_lib(
     )
     (lib / "slack_notify.py").write_text(
         "def try_notify_failure(*a, **k):\n"
-        "    return True, 'slack skip: disabled'\n",
+        "    return True, 'slack skip: disabled'\n"
+        "def try_update_failure_message(*a, **k):\n"
+        "    return True, 'slack skip: disabled'\n"
+        "def load_state(*a, **k):\n"
+        "    return {}\n",
         encoding="utf-8",
     )
     (lib / "slack_bot_ensure.py").write_text(
