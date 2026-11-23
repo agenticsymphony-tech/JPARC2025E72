@@ -1,5 +1,7 @@
 """FakeApp regression for Slack button handlers (#42)."""
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -141,6 +143,40 @@ class SlackBotButtonTests(unittest.TestCase):
                 self.assertEqual(dispatch.call_count, 2)
                 self.assertNotIn("replace_original", reply.call_args.kwargs)
                 self.assertEqual(reply.call_args.kwargs["response_type"], "ephemeral")
+
+    def test_concurrent_resume_requests_start_only_one_dispatch(self):
+        import tempfile
+        import time
+        import calib_slack_bot as bot
+        from common.lib import config
+
+        cfg = {"allowed_user_ids": ["U1"], "allowed_channel_ids": ["C1"]}
+        started = Event()
+        release = Event()
+
+        def delayed_resume(*args, **kwargs):
+            started.set()
+            release.wait(timeout=2)
+            return True, "resume started"
+
+        with tempfile.TemporaryDirectory() as scratch, mock.patch.object(
+            config, "OUTPUT_DIR", Path(scratch),
+        ), mock.patch.object(
+            bot.calib_ops, "run_dispatch", side_effect=delayed_resume,
+        ) as dispatch:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                first = pool.submit(
+                    bot.handle_calib_request, cfg, "U1", "C1", "resume 2977",
+                )
+                self.assertTrue(started.wait(timeout=1))
+                second = pool.submit(
+                    bot.handle_calib_request, cfg, "U1", "C1", "resume 2977",
+                )
+                time.sleep(0.05)
+                release.set()
+                first.result(timeout=2)
+                second.result(timeout=2)
+            self.assertEqual(dispatch.call_count, 1)
 
     def test_failed_request_does_not_suppress_a_valid_retry(self):
         import tempfile

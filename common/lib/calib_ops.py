@@ -25,15 +25,15 @@ EXTRA_HDPHC_SCRIPT = PROJECT_ROOT / "calibration" / "scripts" / "extra_hdphc_ite
 OPS = (
     "status", "stop", "resume", "approve", "revoke",
     "hold", "decide", "hdphc-again", "flag", "clear",
-    "proceed", "retry", "gate-stop",
+    "proceed", "retry", "resi-again", "gate-stop",
     "phc-go", "phc-range", "phc-finish",
 )
-DECIDE_ACTIONS = ("refit", "continue")
+DECIDE_ACTIONS = ("refit", "continue", "resi-again")
 DEDUP_SECONDS = 5
 USAGE = (
     "usage: /calib status|stop|resume|approve|revoke|hdphc-again <run> | "
-    "hold <run> <reason...> | decide <run> refit|continue | "
-    "proceed|retry|gate-stop|phc-finish <run> | "
+    "hold <run> <reason...> | decide <run> refit|continue|resi-again | "
+    "proceed|retry|resi-again|gate-stop|phc-finish <run> | "
     "phc-range <run> <det> <first> <last> | phc-go <run> | "
     "flag <run> <mode> <det> <channel> <reason...> | "
     "clear <run> <mode> <det> <channel>"
@@ -99,7 +99,7 @@ def parse_calib_text(
 
     if op == "decide":
         if len(parts) != 3:
-            return None, None, "usage: /calib decide <run> refit|continue", {}
+            return None, None, "usage: /calib decide <run> refit|continue|resi-again", {}
         try:
             run = int(parts[1])
         except ValueError:
@@ -108,7 +108,7 @@ def parse_calib_text(
             return None, None, "run must be >= 1", {}
         action = parts[2].lower()
         if action not in DECIDE_ACTIONS:
-            return None, None, f"decide action must be refit|continue, got {parts[2]!r}", {}
+            return None, None, f"decide action must be refit|continue|resi-again, got {parts[2]!r}", {}
         return op, run, "", {"action": action}
 
     if op == "flag":
@@ -201,7 +201,7 @@ def parse_calib_text(
             return None, None, "approve subject_sha after ':' must be non-empty", {}
         extras["subject_sha"] = sha
         return op, run, "", extras
-    if op in ("proceed", "retry", "gate-stop", "phc-finish") and ":" in token:
+    if op in ("proceed", "retry", "resi-again", "gate-stop", "phc-finish") and ":" in token:
         run_s, hold_id = token.split(":", 1)
         try:
             run = int(run_s)
@@ -364,7 +364,9 @@ def apply_phc_range(
     elif session_wants_kaon(run):
         suffix = "K"
     try:
-        key = phc_range_gate.upsert_phc_conf(run, suffix, det, first, last)
+        key = phc_range_gate.upsert_phc_conf(
+            run, suffix, det, first, last,
+        )
     except ValueError as error:
         return False, str(error)
     rows = []
@@ -607,7 +609,7 @@ def run_dispatch(
         cmd += ["--reason", str(reason).strip()]
     if command == "decide":
         if action not in DECIDE_ACTIONS:
-            return False, f"decide requires action refit|continue, got {action!r}"
+            return False, f"decide requires action refit|continue|resi-again, got {action!r}"
         cmd += ["--action", str(action)]
     if command in ("flag", "clear"):
         if not mode or not det or not channel:
@@ -620,10 +622,37 @@ def run_dispatch(
         elif reason:
             cmd += ["--reason", str(reason).strip()]
 
-    if command in ("proceed", "retry", "gate-stop"):
+    if command in ("proceed", "retry", "resi-again", "gate-stop"):
         ok_gate, msg_gate = _require_matching_hold(run, hold_id)
         if not ok_gate:
             return False, msg_gate
+
+    if command == "resi-again":
+        path_h, st = _find_held_state(run, hold_id)
+        hold = (st or {}).get("hold") or {}
+        opts = (st or {}).get("opts") or {}
+        from . import calib_approval
+        if (not path_h
+                or not calib_approval.step_can_repeat_resi(hold.get("step"), opts)):
+            return False, "resi-again is available only at a resi-capable step gate"
+        if hold.get("source") != "step_gate" or not (st or {}).get("gate_waiter"):
+            return False, "resi-again requires the active in-process step gate"
+        try:
+            sys.path.insert(0, str(DISPATCH_SCRIPT.parent))
+            import calib_dispatch as cd  # noqa: WPS433
+            cd.apply_decide(
+                run, "resi-again", note="", hold_id=hold_id, user_id=user_id,
+            )
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else 1
+            if code != 0:
+                return False, f"resi-again: decide exited {code}"
+        except Exception as exc:
+            return False, f"resi-again: {type(exc).__name__}: {exc}"
+        return True, (
+            "resi-again accepted; the active waiter will decode and repeat "
+            "calibration from resi onward"
+        )
 
     if command in ("proceed", "retry"):
         action = "continue" if command == "proceed" else "refit"

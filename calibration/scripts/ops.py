@@ -9,7 +9,7 @@ Usage:
   ./ops.py stop    <run>
   ./ops.py resume  <run> [--local] [--dry]
   ./ops.py hold    <run> [reason…]
-  ./ops.py decide  <run> refit|continue [--note TEXT]
+  ./ops.py decide  <run> refit|continue|resi-again [--note TEXT]
   ./ops.py approve <run> [--note TEXT]
   ./ops.py revoke  <run> [--reason TEXT]
 
@@ -96,10 +96,10 @@ def main():
 
     if a.command == "decide":
         if not a.rest:
-            runner.fail("decide requires refit|continue")
+            runner.fail("decide requires refit|continue|resi-again")
         action = a.rest[0]
         if action not in cd.DECIDE_ACTIONS:
-            runner.fail(f"decide action must be refit|continue, got {action!r}")
+            runner.fail(f"decide action must be refit|continue|resi-again, got {action!r}")
         if len(a.rest) > 1 and a.note is None:
             a.note = " ".join(a.rest[1:])
         _, cfg = resolve_cfg(a.run)

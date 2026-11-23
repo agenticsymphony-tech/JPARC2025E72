@@ -6,7 +6,7 @@ Usage:
   calib_dispatch.py status <config.yml>
   calib_dispatch.py stop   <config.yml>
   calib_dispatch.py hold   <config.yml> --reason TEXT
-  calib_dispatch.py decide <config.yml> --action refit|continue [--note TEXT]
+  calib_dispatch.py decide <config.yml> --action refit|continue|resi-again [--note TEXT]
   calib_dispatch.py approve <config.yml> [--note TEXT] [--via cli|slack] [--user-id ID]
   calib_dispatch.py revoke  <config.yml> [--reason TEXT]
   calib_dispatch.py resume <config.yml> [--dry-run]
@@ -98,7 +98,7 @@ BOOL_STEP_OPTS = frozenset({
 MAX_ITER_MIN = 1
 MAX_ITER_MAX = 100
 RUN_MIN = 1
-DECIDE_ACTIONS = ("refit", "continue")
+DECIDE_ACTIONS = ("refit", "continue", "resi-again")
 STEP_SCRIPT = {
     "hodo": "iterate_hodo_chain.py",
     "hodo_hdprm": "iterate_hodo_chain.py",
@@ -668,6 +668,13 @@ def apply_decide(run, action, note="", hold_id=None, user_id=None):
             runner.fail(f"run{run:05d}: held state missing hold object")
         if hold_id and str(hold.get("id") or "") != str(hold_id):
             runner.fail(f"run{run:05d}: hold changed before decide")
+        if action == "resi-again":
+            can_repeat_resi = calib_approval.step_can_repeat_resi(
+                hold.get("step"), st.get("opts"),
+            )
+            if (hold.get("source") != "step_gate"
+                    or not st.get("gate_waiter") or not can_repeat_resi):
+                runner.fail("resi-again requires an active resi-capable step gate")
         if action == "continue":
             blocked_reason = calib_approval.continue_block_reason(run, hold)
             if blocked_reason:
@@ -750,7 +757,7 @@ def mark_gate_waiter(run, *, waiting=True):
 def wait_held_decision(run, hold_id, *, poll_s=None, label="gate"):
     """Block until Slack/CLI decide (or gate-stop) for this hold id.
 
-    Returns 'continue' | 'refit' | 'stop'.
+    Returns 'continue' | 'refit' | 'resi-again' | 'stop'.
     Used for step_gate and exit_check in-process waits.
     """
     if poll_s is None:
@@ -767,7 +774,7 @@ def wait_held_decision(run, hold_id, *, poll_s=None, label="gate"):
         runner.fail(f"slack bot required for {label}: {bot_msg}")
     runner.info(bot_msg)
     runner.info(
-        f"waiting for Slack Proceed / Refit / Stop "
+        f"waiting for Slack Proceed / Refit / Stop (or resi-again when available) "
         f"(hold_id={hold_id}; pid={os.getpid()}; "
         f"cluster bot tmux {slack_bot_ensure.TMUX_SESSION} "
         f"via shared heartbeat)"
@@ -784,7 +791,7 @@ def wait_held_decision(run, hold_id, *, poll_s=None, label="gate"):
                 # Replaced by a newer hold; keep waiting on current id only.
                 continue
             decision = hold.get("decision")
-            if decision in ("continue", "refit", "stop"):
+            if decision in ("continue", "refit", "resi-again", "stop"):
                 return decision
             if st.get("status") == "stopped" and decision in ("continue", "refit"):
                 return decision
@@ -1395,12 +1402,18 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
     stale_retries = {}
     attempted_indices = {row.get("index") for row in ((prev0 or {}).get("steps") or steps_hist)}
     i = start_index
+    step_override = None
     while i < n_steps:
         raw = cfg["steps"][i]
         retrying_step = i in attempted_indices
         attempted_indices.add(i)
-        name, opts = normalize_step(raw, i)
-        cmd = step_cmd(name, opts, cfg, dry_run)
+        if step_override:
+            name, opts, command_name, command_opts = step_override
+        else:
+            name, opts = normalize_step(raw, i)
+            command_name = name
+            command_opts = opts
+        cmd = step_cmd(command_name, command_opts, cfg, dry_run)
         runner.step(f"calib_dispatch {i + 1}/{n_steps}: {name}")
         if not dry_run:
             write_state(
@@ -1504,7 +1517,7 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
             runner.info(
                 f"held after step {name} (exit_check rc={rc}); "
                 f"waiting for Slack Proceed / Refit / Stop "
-                f"(or ./ops.py decide {cfg['run']} continue|refit)"
+                f"(or ./ops.py decide {cfg['run']} continue|refit|resi-again)"
             )
             decision = wait_held_decision(
                 cfg["run"], hold.get("id"), label="exit_check",
@@ -1514,6 +1527,9 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
                     f"exit_check stop; staying held after {name} (rc={rc})"
                 )
                 sys.exit(rc)
+            if decision == "resi-again":
+                runner.info(f"exit_check resi-again; re-running {name}")
+                continue
             if decision == "refit":
                 runner.info(f"exit_check refit; re-running {name}")
                 append_progress(
@@ -1528,6 +1544,7 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
                 step=name, index=i, rc=rc, status="running",
                 hold_source="exit_check",
             )
+            step_override = None
             i += 1
             continue
 
@@ -1597,15 +1614,17 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
                 step=name, index=i, rc=rc, status="held",
                 hold_source="step_gate",
             )
+            if calib_approval.step_can_repeat_resi(name, opts):
+                mark_gate_waiter(cfg["run"], waiting=True)
             ok_slack, slack_msg = calib_approval.notify_step_gate_slack(
-                cfg["run"], name, i, hold_id=hold.get("id"),
+                cfg["run"], name, i, hold_id=hold.get("id"), opts=opts,
             )
             if not ok_slack:
                 runner.warn(f"step-gate Slack note failed: {slack_msg}")
             runner.info(
                 f"held after step {name} (step_gate); "
                 f"waiting for Slack Proceed / Refit / Stop "
-                f"(or ./ops.py decide {cfg['run']} continue|refit)"
+                f"(or ./ops.py decide {cfg['run']} continue|refit|resi-again)"
             )
             decision = wait_held_decision(
                 cfg["run"], hold.get("id"), label="step_gate",
@@ -1615,6 +1634,21 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
                     f"step_gate stop; staying held after {name} (rc={rc})"
                 )
                 sys.exit(rc)
+            if decision == "resi-again":
+                runner.info(
+                    "step_gate resi-again; re-running calibration from resi onward"
+                )
+                if name == "dc_chamber":
+                    command_opts = dict(opts)
+                    command_opts["skip_t0"] = True
+                    command_opts["skip_drift"] = True
+                    step_override = (name, opts, name, command_opts)
+                append_progress(
+                    cfg["run"], "step_gate_resi_again",
+                    step=name, index=i, rc=rc, status="running",
+                    hold_source="step_gate",
+                )
+                continue
             if decision == "refit":
                 runner.info(f"step_gate refit; re-running {name}")
                 append_progress(
@@ -1629,6 +1663,7 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
                 step=name, index=i, rc=rc, status="running",
                 hold_source="step_gate",
             )
+            step_override = None
         i += 1
 
     done_rc = overall_rc(steps_hist, fallback=last_rc)
@@ -2215,7 +2250,7 @@ def parse_args():
     p.add_argument("--reason", default=None,
                    help="hold/revoke/flag-channel: short reason")
     p.add_argument("--action", default=None, choices=DECIDE_ACTIONS,
-                   help="decide: refit (retry step) or continue (advance)")
+                   help="decide: refit, continue, or repeat residual calibration")
     p.add_argument("--note", default=None,
                    help="decide/approve: optional note for journal")
     p.add_argument("--via", default="cli", choices=("cli", "slack", "web"),
@@ -2268,7 +2303,7 @@ def main():
         if a.dry_run:
             runner.warn("--dry-run ignored for decide")
         if not a.action:
-            runner.fail("decide requires --action refit|continue")
+            runner.fail("decide requires --action refit|continue|resi-again")
         do_decide(cfg, a.action, a.note, hold_id=a.hold_id, user_id=a.user_id)
     if a.command == "approve":
         if a.dry_run:

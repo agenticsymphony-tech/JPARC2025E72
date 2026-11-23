@@ -22,8 +22,8 @@ Slash command (register /calib in the Slack app):
 
 Block Kit:
   - Approve / Revoke on awaiting-final (calib_approve_run / calib_revoke_run)
-  - Proceed / Refit / Stop on step gate / EXIT_CHECK
-    (calib_step_proceed / calib_step_refit / calib_step_stop)
+  - Proceed / Refit / Stop on step gate / EXIT_CHECK; resi-only repeat on DC resi gates
+    (calib_step_proceed / calib_step_refit / calib_step_resi_again / calib_step_stop)
   - Custom PHC range modal (calib_phc_custom → calib_phc_custom_modal)
   - Go PHC refit when all ranges set (calib_phc_go)
 
@@ -34,6 +34,7 @@ the background when no in-process waiter is present.
 from __future__ import annotations
 
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parents[2]))
@@ -63,26 +64,33 @@ def handle_calib_request(bot_cfg, user_id, channel_id, text):
     import hashlib
     import json
     request_key = hashlib.sha256(json.dumps(extras, sort_keys=True).encode()).hexdigest()
-    dup, dup_msg = calib_ops.check_dedup(run, op, user_id, request_key=request_key)
-    if dup:
-        return True, dup_msg, True
-
-    ok, message = calib_ops.run_dispatch(
-        op,
-        run,
-        user_id=user_id,
-        reason=extras.get("reason"),
-        action=extras.get("action"),
-        mode=extras.get("mode"),
-        det=extras.get("det"),
-        channel=extras.get("channel"),
-        subject_sha=extras.get("subject_sha"),
-        first=extras.get("first"),
-        last=extras.get("last"),
-        hold_id=extras.get("hold_id"),
+    lock_context = (
+        calib_ops.locked_path(calib_ops.ops_state_path(run))
+        if op == "resume" else nullcontext()
     )
-    if ok:
-        calib_ops.record_op(run, op, user_id, request_key=request_key)
+    with lock_context:
+        dup, dup_msg = calib_ops.check_dedup(
+            run, op, user_id, request_key=request_key,
+        )
+        if dup:
+            return True, dup_msg, True
+
+        ok, message = calib_ops.run_dispatch(
+            op,
+            run,
+            user_id=user_id,
+            reason=extras.get("reason"),
+            action=extras.get("action"),
+            mode=extras.get("mode"),
+            det=extras.get("det"),
+            channel=extras.get("channel"),
+            subject_sha=extras.get("subject_sha"),
+            first=extras.get("first"),
+            last=extras.get("last"),
+            hold_id=extras.get("hold_id"),
+        )
+        if ok:
+            calib_ops.record_op(run, op, user_id, request_key=request_key)
     prefix = f"run{run:05d} {op}: "
     return ok, prefix + message, False
 
@@ -162,7 +170,7 @@ def build_app(bot_cfg):
             if ok and not ephemeral:
                 labels = {
                     "proceed": "次へ進む", "retry": "手直ししてやり直し",
-                    "gate-stop": "一時停止", "phc-go": "範囲を確定して再実行",
+                    "resi-again": "resiからもう一回", "gate-stop": "一時停止", "phc-go": "範囲を確定して再実行",
                     "phc-finish": "最良値を採用して終了",
                     "approve": "最終承認", "revoke": "承認を取り消す",
                 }
@@ -178,6 +186,8 @@ def build_app(bot_cfg):
                         result += "\n対象: " + context[0]
                 if op == "phc-finish":
                     result += "\n反復を終了し、最良ラウンドの採用と採用後QAを行います。最終承認はQA確認後に別途行ってください。"
+                elif op == "resi-again":
+                    result += "\nresiから再decodeして反復します。T0・driftは繰り返しません。"
                 elif op in ("proceed", "retry", "phc-go"):
                     result += "\n操作を受け付けました。次の結果をお待ちください。"
                 elif op == "gate-stop":
@@ -202,6 +212,7 @@ def build_app(bot_cfg):
     app.action("calib_revoke_run")(_button_action("revoke"))
     app.action("calib_step_proceed")(_button_action("proceed"))
     app.action("calib_step_refit")(_button_action("retry"))
+    app.action("calib_step_resi_again")(_button_action("resi-again"))
     app.action("calib_step_stop")(_button_action("gate-stop"))
     app.action("calib_phc_go")(_button_action("phc-go"))
     app.action("calib_phc_finish")(_button_action("phc-finish"))

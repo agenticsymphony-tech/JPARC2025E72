@@ -909,8 +909,18 @@ def gate_context(run: int, step: str, index: int, *, lane="") -> str:
 
 
 #_____________________________________________________________________________
+def step_can_repeat_resi(step: str, opts: dict[str, Any] | None = None) -> bool:
+    """Whether a step can safely offer a residual-only repeat action."""
+    step_s = str(step or "")
+    step_opts = opts if isinstance(opts, dict) else {}
+    if step_s in ("dc_resi", "dc_ch_resi"):
+        return True
+    return step_s == "dc_chamber" and not step_opts.get("skip_resi")
+
+
+#_____________________________________________________________________________
 def step_gate_action_blocks(
-    run: int, step: str, index: int, hold_id: str = "",
+    run: int, step: str, index: int, hold_id: str = "", opts=None,
 ) -> list[dict[str, Any]]:
     """Block Kit Proceed / Refit / Stop after a successful dispatch step."""
     run_s = str(int(run))
@@ -955,6 +965,13 @@ def step_gate_action_blocks(
             ],
         },
     ]
+    if step_can_repeat_resi(step_s, opts):
+        blocks[1]["elements"].insert(2, {
+            "type": "button",
+            "action_id": "calib_step_resi_again",
+            "text": {"type": "plain_text", "text": "resiからもう一回"},
+            "value": value,
+        })
     if step_s == "hodo_hdphc":
         blocks[1]["elements"].insert(1, {
             "type": "button", "action_id": "calib_phc_finish",
@@ -1200,7 +1217,7 @@ def notify_stopped_slack(
 
 #_____________________________________________________________________________
 def notify_step_gate_slack(
-    run: int, step: str, index: int, *, hold_id: str | None = None,
+    run: int, step: str, index: int, *, hold_id: str | None = None, opts=None,
 ) -> tuple[bool, str]:
     """Thread note with next-step Proceed/Refit/Stop buttons."""
     from . import calib_lanes, slack_notify
@@ -1216,7 +1233,9 @@ def notify_step_gate_slack(
     else:
         # Without hold_id, repeats of the same step/index can be deduped.
         key = f"{key}:noid"
-    blocks = step_gate_action_blocks(int(run), step_s, int(index), hold_id=hold_s)
+    blocks = step_gate_action_blocks(
+        int(run), step_s, int(index), hold_id=hold_s, opts=opts,
+    )
     text = blocks[0]["text"]["text"]
     return slack_notify.try_notify_failure(
         int(run),
