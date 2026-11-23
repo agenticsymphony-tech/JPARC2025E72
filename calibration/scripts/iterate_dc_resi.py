@@ -17,6 +17,7 @@ runmanager/runlist/<sub>/{bcout|bcin}_runXXXXX.yml.
 Shared fit-loop helpers (resi/reso) live in this module for iterate_dc_reso /
 iterate_dc_chamber.
 """
+import os
 import sys
 from pathlib import Path
 
@@ -123,6 +124,15 @@ def resi_cmd(run, bcin, kaon, force):
 
 
 #_____________________________________________________________________________
+def fit_environment(dispatch_step, pass_number):
+    """Environment passed to run_dcprm for auditable residual pass policy."""
+    env = os.environ.copy()
+    env["E72_CALIB_STEP"] = str(dispatch_step or "dc_resi")
+    env["E72_CALIB_RESIDUAL_PASS"] = str(pass_number)
+    return env
+
+
+#_____________________________________________________________________________
 def run_fit_loop(
     run, mode, bcin, kaon, force, max_iter, runlist, dry_run,
     separate=False, do_preflight=True, label=None, local=False,
@@ -177,7 +187,10 @@ def run_fit_loop(
         runner.step(f"{tag} pass {i}/{max_iter}")
         runner.info(f"before {mode}: {root_mtime_msg(run, bcin)}")
         cmd = fit_cmd(run, mode, bcin, kaon, force, separate)
-        rc, _ = runner.sh(cmd, ok=ok_rc)
+        rc, _ = runner.sh(
+            cmd, ok=ok_rc,
+            env=fit_environment(step_name, i),
+        )
         last_rc = rc
         action = next_action(rc)
         runner.info(f"run_dcprm {mode} exit={rc} → {action}")

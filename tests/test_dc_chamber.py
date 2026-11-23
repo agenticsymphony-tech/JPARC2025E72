@@ -131,5 +131,26 @@ class DcChamberTests(unittest.TestCase):
         self.assertTrue((self.root / "decoded").exists())
 
 
+    def test_dc_ch_resi_pass_context_reaches_each_fit(self):
+        log = self.root / "residual_pass_env.txt"
+        count = self.root / "residual_pass_count.txt"
+        self.write_dcprm(
+            "import os\n"
+            "from pathlib import Path\n"
+            f"count_path = Path({str(count)!r})\n"
+            "pass_count = int(count_path.read_text()) + 1 if count_path.exists() else 1\n"
+            "count_path.write_text(str(pass_count))\n"
+            f"with open({str(log)!r}, 'a') as stream:\n"
+            "    stream.write(f\"{os.environ.get('E72_CALIB_STEP')}:{os.environ.get('E72_CALIB_RESIDUAL_PASS')}\\n\")\n"
+            "raise SystemExit(2 if pass_count <= 3 else 0)\n"
+        )
+        result = self.run_chamber("--only", "resi")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            log.read_text().splitlines(),
+            ["dc_ch_resi:1", "dc_ch_resi:2", "dc_ch_resi:3", "dc_ch_resi:4"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

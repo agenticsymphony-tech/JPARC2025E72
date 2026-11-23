@@ -47,7 +47,6 @@ CATEGORIES = {
     "resolution": {"dir": "DCGEO", "tpl": "DCGeomParam_e72_example",  "prefix": "DCGeomParam",  "key_len": 1, "start_col": 9},
 }
 
-RESI_CONV_MM = 0.010   # residual converged when every plane's |correction| is below this
 RESI_IMPROVE = 0.8     # a residual pass improves when the largest correction shrinks below this fraction
 RES_CONV = 0.05        # resolution converged when |p - 1| is below this
 RES_STABLE_DP = 0.01   # a resolution pass does not change p when |dp| is below this
@@ -536,18 +535,24 @@ def collect_dctdc(a, pf):
     return data, []
 
 
-def report_residual(corr, sigma, state):
+def report_residual(corr, sigma, state, threshold_mm, minimum_write_pass=None):
     c = np.array(list(corr.values()))
     print(colored("\n>>> Convergence Report (Residual) <<<", "white", attrs=["bold"]))
     print(f"  - Correction (RMS):     {np.sqrt(np.mean(c ** 2)):.4f} mm")
     print(f"  - Maximum Correction:   {np.max(np.abs(c)):.4f} mm")
     print(f"  - Average Resolution:   {np.mean(list(sigma.values())):.4f} mm")
     status = {
-        conv.CONVERGED: (f"[CONVERGED] (every |correction| < {RESI_CONV_MM * 1e3:.0f} um); not written", "green"),
+        conv.CONVERGED: (f"[CONVERGED] (every |correction| < {threshold_mm * 1e3:.0f} um); not written", "green"),
         conv.SETTLED: (f"[SETTLED] max correction not shrinking over {conv.SETTLE_PASSES} passes; "
                        "not written, look at the residual PDF", "red"),
         conv.WRITTEN: ("[IN PROGRESS] written; decode again and run resi again", "yellow"),
     }[state]
+    if minimum_write_pass is not None:
+        status = (
+            f"[IN PROGRESS] minimum residual writes: "
+            f"{minimum_write_pass}/{conv.DC_CH_RESI_MIN_WRITES}; writing then decoding again",
+            "yellow",
+        )
     print(colored(f"  - Status: {status[0]}\n", status[1], attrs=["bold"]))
 
 
@@ -556,6 +561,17 @@ def collect_residual(a, pf):
 
     Returns (data, states, pending_records). Journal pending/written is recorded around the write.
     """
+    threshold_mm = conv.residual_threshold_mm(a.blc)
+    try:
+        residual_pass = int(os.environ.get("E72_CALIB_RESIDUAL_PASS", ""))
+    except ValueError:
+        residual_pass = None
+    residual_step = os.environ.get("E72_CALIB_STEP", "")
+    minimum_write_pass = (
+        residual_pass
+        if conv.residual_minimum_write_required(residual_step, residual_pass)
+        else None
+    )
     decode_path = decode(a.run, a.chamber)
     path = fresh_outputs(a.run, [(a.blc, a.blc, "residual", a.suffix)], [decode_path],
                          required=True)[a.blc]
@@ -566,7 +582,7 @@ def collect_residual(a, pf):
         reason = f"residual invalid {a.blc}: {exc}"
         calib_anomaly.remember_check_reason(a.run, reason)
         runner.warn(reason)
-        conv.record(hist, a.blc, RESI_CONV_MM * 10, conv.SETTLED, str(exc))
+        conv.record(hist, a.blc, threshold_mm * 10, conv.SETTLED, str(exc))
         return {}, [conv.SETTLED], []
     current = pf.get_data_dict(key_len=1)
     col = CATEGORIES["residual"]["start_col"] - 1
@@ -579,15 +595,25 @@ def collect_residual(a, pf):
         reason = f"residual invalid {a.blc}: non-finite corrections"
         calib_anomaly.remember_check_reason(a.run, reason)
         runner.warn(reason)
-        conv.record(hist, a.blc, RESI_CONV_MM * 10, conv.SETTLED, reason)
+        conv.record(hist, a.blc, threshold_mm * 10, conv.SETTLED, reason)
         return {}, [conv.SETTLED], []
     ok(f"{a.chamber} Residuals", len(corr), " (Additive Update)")
     max_corr = max(abs(c) for c in corr.values())
     hist = conv.history_path(a.run, a.blc, "resi", a.suffix)
     apply_key = conv.make_apply_key(conv.input_token(decode_path), conv.corr_token(corr))
-    state = conv.decide_at(hist, a.blc, max_corr, max_corr < RESI_CONV_MM,
+    state = conv.decide_at(hist, a.blc, max_corr, max_corr < threshold_mm,
                            lambda prev, new: new > RESI_IMPROVE * prev)
-    report_residual(corr, {k: float(v[1]) for k, v in fit.items()}, state)
+    forced_minimum_write_pass = None
+    if state == conv.CONVERGED:
+        state = conv.enforce_residual_minimum_writes(
+            state, residual_step, residual_pass,
+        )
+        if state == conv.WRITTEN:
+            forced_minimum_write_pass = minimum_write_pass
+    report_residual(
+        corr, {k: float(v[1]) for k, v in fit.items()}, state, threshold_mm,
+        minimum_write_pass=forced_minimum_write_pass,
+    )
     if state == conv.WRITTEN:
         st = conv.apply_status(hist, a.blc, apply_key, pf.path)
         if st == conv.APPLY_DONE:

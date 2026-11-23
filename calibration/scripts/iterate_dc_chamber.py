@@ -150,7 +150,8 @@ def main():
         return dc_fit.run_fit_loop(
             a.run, "resi", a.bcin, a.kaon, a.force, a.max_iter, runlist, a.dry_run,
             separate=False, do_preflight=False, label="iterate_dc_chamber/resi",
-            local=a.local, dispatch_step="dc_chamber",
+            local=a.local,
+            dispatch_step="dc_ch_resi" if a.only == "resi" else "dc_chamber",
         )
 
     def do_reso():

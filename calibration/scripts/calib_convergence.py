@@ -38,6 +38,37 @@ EXIT_CODE = {
     SKIPPED: runner.EXIT_SKIP,
 }
 
+RESI_CONV_MM_BY_BLC = {"BLC1": 0.010, "BLC2": 0.005}
+DC_CH_RESI_MIN_WRITES = 3
+
+
+#_____________________________________________________________________________
+def residual_threshold_mm(blc):
+    """Convergence threshold in mm for the two BLC chambers."""
+    try:
+        return RESI_CONV_MM_BY_BLC[str(blc)]
+    except KeyError:
+        raise ValueError(f"unknown residual chamber: {blc!r}") from None
+
+
+#_____________________________________________________________________________
+def residual_minimum_write_required(step, pass_number):
+    """Whether dc_ch_resi must write this converged residual pass."""
+    try:
+        pass_number = int(pass_number)
+    except (TypeError, ValueError):
+        return False
+    return (str(step) == "dc_ch_resi"
+            and 1 <= pass_number <= DC_CH_RESI_MIN_WRITES)
+
+
+#_____________________________________________________________________________
+def enforce_residual_minimum_writes(state, step, pass_number):
+    """Keep an in-range dc_ch_resi correction writable for its first passes."""
+    if state == CONVERGED and residual_minimum_write_required(step, pass_number):
+        return WRITTEN
+    return state
+
 
 #_____________________________________________________________________________
 def history_path(run, group, mode, suffix):
