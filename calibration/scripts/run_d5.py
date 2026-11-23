@@ -445,18 +445,18 @@ def layer_qa(run, s):
     qa_session.attach_params(session, [dcgeo_path(run, s)], role="fit_input")
     missing = layer_qa_input_error(run, s)
     if missing:
-        calib_anomaly.remember_check_reason(
-            run, f"qa_delivery_failed: {missing}; qa_exec_id={session['exec_id']}",
-        )
-        runner.warn(missing)
-        return False
+        runner.warn(f"D5 layer QA inputs are incomplete; still attempting the available PDF: {missing}")
     rc = make_check_pdf(run, s)
     if rc != 0:
         calib_anomaly.remember_check_reason(
-            run, f"qa_delivery_failed: D5 layer QA failed (exit {rc}); qa_exec_id={session['exec_id']}",
+            run, f"qa_delivery_failed: D5 layer QA PDF generation failed (exit {rc}); qa_exec_id={session['exec_id']}",
         )
         return False
-    return after_qa_slack(run, "plane_resi_qa", s, session=session)
+    delivered = after_qa_slack(run, "plane_resi_qa", s, session=session)
+    if missing:
+        calib_anomaly.remember_check_reason(run, f"d5_layer_qa_incomplete: {missing}")
+        return False
+    return delivered
 
 
 def check_pos_inputs(run, s, force):
@@ -488,11 +488,12 @@ def do_pos(args, s):
     failed = [run for run, r in rows.items() if r is None]
     delivery_failed = []
     for run, r in rows.items():
-        if r is not None:
-            delivered = after_qa_slack(run, "pos_review", s, session=pos_sessions.get(run))
-            layers_delivered = layer_qa(run, s)
-            if not (delivered and layers_delivered):
-                delivery_failed.append(run)
+        # A failed measurement can still leave useful diagnostic plots. Always
+        # attempt both QA books before stopping the stage.
+        delivered = after_qa_slack(run, "pos_review", s, session=pos_sessions.get(run))
+        layers_delivered = layer_qa(run, s)
+        if not (delivered and layers_delivered):
+            delivery_failed.append(run)
     if not (failed or delivery_failed or args.debug):
         for run, r in rows.items():
             r["state"] = judge_pos(run, r, s, args.tol)

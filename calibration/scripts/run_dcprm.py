@@ -91,13 +91,14 @@ def after_qa_slack(run, mode, args, rc, session=None):
             rc = runner.EXIT_CHECK
     elif not post_msg.startswith("slack skip:"):
         runner.info(post_msg)
-    if rc == runner.EXIT_CHECK:
+    if rc in (runner.EXIT_CHECK, runner.EXIT_FAIL):
         suffix = "K" if args.kaon else "Pi"
         chamber = "all" if getattr(args, "all", False) else ("bcin" if args.bcin else "bcout")
+        status = "CHECK" if rc == runner.EXIT_CHECK else "FAILED"
         ok_n, nmsg = slack_notify.try_notify_failure(
             run,
             f"dc_{mode}_{chamber}_{suffix}",
-            f"[CHECK] run{run:05d} dc {mode} ({chamber}) exit CHECK — look at QA PDF",
+            f"[{status}] run{run:05d} dc {mode} ({chamber}) exit={rc} — available QA PDF was posted first when present",
         )
         if not ok_n:
             runner.warn(f"Slack failure notify failed: {nmsg}")
@@ -112,8 +113,12 @@ def fit_and_update(run, suffix, args, exe_name, ptype, mode):
     root = runner.input_root(run, chamber(args), suffix, args.force)
     session = _dc_session(run, suffix, args, mode, root)
     runner.step(f"run{run:05d}: {exe_name} ({chamber(args)})")
-    runner.sh(f"{exe} {root} {suffix}")
-    rc = runner.update_param(run, suffix, ptype, chamber_flag(args), debug=args.debug)
+    try:
+        runner.sh(f"{exe} {root} {suffix}")
+        rc = runner.update_param(run, suffix, ptype, chamber_flag(args), debug=args.debug)
+    except SystemExit as error:
+        rc = error.code if isinstance(error.code, int) else runner.EXIT_FAIL
+        runner.warn(f"{exe_name} stage stopped with exit={rc}; attempting the available QA")
     return after_qa_slack(run, mode, args, rc, session=session)
 
 
@@ -130,25 +135,33 @@ def do_drift(run, suffix, args):
     (exe,) = runner.require_bins("BLC_DRFT")
     root = runner.input_root(run, chamber(args), suffix, args.force)
     session = _dc_session(run, suffix, args, "drift", root)
+    blocked, reason = (False, "")
     if not args.debug:
         blocked, reason = calib_approval.write_blocked(run, mode="drift")
-        if blocked:
-            runner.warn(f"drift param write blocked: {reason}")
-            return after_qa_slack(
-                run, "drift", args, runner.EXIT_CHECK, session=session,
-            )
     drift_path = dc_qa_slack.param_path(run, "drift", kaon=args.kaon)
     rc = runner.EXIT_SKIP if args.debug else runner.EXIT_OK
+    fit_failed = False
     with (exclusive_param_lock(drift_path) if not args.debug else nullcontext()):
         if not args.debug:
             blocked, reason = calib_approval.write_blocked(run, mode="drift")
             if blocked:
-                runner.warn(f"drift param write blocked: {reason}")
-                return runner.EXIT_CHECK
-            runner.backup_file(drift_path)
-        runner.step(f"run{run:05d}: BLC_DRFT ({chamber(args)})")
-        runner.sh(f"{exe} {root} {suffix}" + (" --debug" if args.debug else ""))
-        if not args.debug:
+                runner.warn(f"drift param write blocked: {reason}; running fit in debug mode for QA")
+                rc = runner.EXIT_CHECK
+                fit_failed = True
+            else:
+                runner.backup_file(drift_path)
+        runner.step(f"run{run:05d}: BLC_DRFT ({chamber(args)})" + (" QA-only" if fit_failed else ""))
+        command = f"{exe} {root} {suffix}"
+        if args.debug or fit_failed:
+            command += " --debug"
+        try:
+            runner.sh(command)
+        except SystemExit as error:
+            rc = runner.EXIT_CHECK if fit_failed else (
+                error.code if isinstance(error.code, int) else runner.EXIT_FAIL
+            )
+            runner.warn(f"BLC_DRFT fit stopped with exit={error.code}; attempting the available QA")
+        if not args.debug and not fit_failed and rc != runner.EXIT_FAIL:
             from common.lib import calib_anomaly
             drift_reason = calib_anomaly.drift_graph_anomaly(drift_path)
             if drift_reason:
@@ -162,11 +175,22 @@ def do_reso(run, suffix, args):
     dets = ["BcIn", "BcOut"] if args.all else [chamber(args)]
     roots = [runner.input_root(run, d, suffix, args.force) for d in dets]
     session = _dc_session(run, suffix, args, "reso", roots[0])
+    rc = runner.EXIT_OK
     for d, root in zip(dets, roots):
         runner.step(f"run{run:05d}: BLC_pull ({d})")
-        runner.sh(f"{exe} {root} {suffix}")
-    opts = ["--all" if args.all else chamber_flag(args)] + (["--separate"] if args.separate else [])
-    rc = runner.update_param(run, suffix, "resolution", *opts, debug=args.debug)
+        try:
+            runner.sh(f"{exe} {root} {suffix}")
+        except SystemExit as error:
+            rc = error.code if isinstance(error.code, int) else runner.EXIT_FAIL
+            runner.warn(f"BLC_pull ({d}) stopped with exit={rc}; attempting the available QA")
+            break
+    if rc == runner.EXIT_OK:
+        opts = ["--all" if args.all else chamber_flag(args)] + (["--separate"] if args.separate else [])
+        try:
+            rc = runner.update_param(run, suffix, "resolution", *opts, debug=args.debug)
+        except SystemExit as error:
+            rc = error.code if isinstance(error.code, int) else runner.EXIT_FAIL
+            runner.warn(f"resolution update stopped with exit={rc}; attempting the available QA")
     return after_qa_slack(run, "reso", args, rc, session=session)
 
 

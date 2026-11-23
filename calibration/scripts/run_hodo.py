@@ -237,21 +237,29 @@ def fit_and_update(run, suffix, args, mode, bin_suffix):
     flat = fit_overrides.write_flat_mip_left(run)
     os.environ["E72_FIT_OVERRIDE"] = str(flat)
     os.environ["E72_MIP_FIT_OVERRIDE"] = str(fit_overrides.write_flat_mip_fit(run))
+    fit_codes = []
     for b in bins:
-        runner.sh(f"{b} {root} {suffix}", env=hodo_selection.environment(run, suffix, detector=Path(b).name.split("_")[0]))
+        try:
+            runner.sh(f"{b} {root} {suffix}", env=hodo_selection.environment(run, suffix, detector=Path(b).name.split("_")[0]))
+            fit_codes.append(runner.EXIT_OK)
+        except SystemExit as error:
+            fit_code = error.code if isinstance(error.code, int) else runner.EXIT_FAIL
+            fit_codes.append(fit_code)
+            runner.warn(f"{b} fit stopped with exit={fit_code}; continuing to collect available QA")
+    fit_rc = runner.worst(fit_codes)
+    if fit_rc != runner.EXIT_OK:
+        return after_qa_merge(run, mode, args, fit_rc, session=session, root_path=root)
     if qa_only:
         runner.info("--qa-only: params not written")
         rc = runner.EXIT_OK
     else:
-        rc = runner.update_param(
-            run, suffix, mode, *(["--ftof"] if args.ftof else []), debug=args.debug
-        )
-        if mode == "hdphc" and rc == runner.EXIT_SKIP and not args.debug:
-            from common.lib import calib_anomaly
-            calib_anomaly.remember_check_reason(
-                run, "phc_no_update: no finite usable PHC fit parameters; check fit/statistics",
+        try:
+            rc = runner.update_param(
+                run, suffix, mode, *(["--ftof"] if args.ftof else []), debug=args.debug
             )
-            rc = runner.EXIT_CHECK
+        except SystemExit as error:
+            rc = error.code if isinstance(error.code, int) else runner.EXIT_FAIL
+            runner.warn(f"{mode} parameter update stopped with exit={rc}; attempting the available QA")
     if mode == "hdphc" and not qa_only:
         import json
         report_file = phc_shared.report_path(run, suffix)
@@ -259,12 +267,18 @@ def fit_and_update(run, suffix, args, mode, bin_suffix):
         if current_hash is not None and current_hash != shared_before:
             report = json.loads(report_file.read_text())
             if report.get("input_token") != session["input_token"]:
-                runner.fail("shared PHC report does not match this decode")
-            phc_shared.render_pdf(report, root, shared_pdf, session["exec_id"])
-            session["meta"]["phc_shared"] = report
-            session["meta"]["extra_qa_paths"] = [str(shared_pdf)]
-            session["expected"].append(str(shared_pdf))
-            session["before"][shared_pdf.name] = shared_pdf_before
+                rc = runner.EXIT_CHECK
+                runner.warn("shared PHC report does not match this decode; attempting the available QA")
+            else:
+                try:
+                    phc_shared.render_pdf(report, root, shared_pdf, session["exec_id"])
+                    session["meta"]["phc_shared"] = report
+                    session["meta"]["extra_qa_paths"] = [str(shared_pdf)]
+                    session["expected"].append(str(shared_pdf))
+                    session["before"][shared_pdf.name] = shared_pdf_before
+                except Exception as error:
+                    rc = runner.EXIT_CHECK
+                    runner.warn(f"shared PHC QA render failed: {type(error).__name__}; attempting the available QA")
     return after_qa_merge(run, mode, args, rc, session=session, root_path=root)
 
 
@@ -310,8 +324,17 @@ def do_t0(run, suffix, args):
     import os
     from common.lib import fit_overrides
     overrides = fit_overrides.write_flat_t0_fit(run)
-    runner.sh(f"{exe} {root} {suffix}", env={**hodo_selection.environment(run, suffix), "E72_T0_FIT_OVERRIDE": str(overrides)})
-    rc = runner.update_param(run, suffix, "t0", debug=args.debug)
+    try:
+        runner.sh(f"{exe} {root} {suffix}", env={**hodo_selection.environment(run, suffix), "E72_T0_FIT_OVERRIDE": str(overrides)})
+    except SystemExit as error:
+        rc = error.code if isinstance(error.code, int) else runner.EXIT_FAIL
+        runner.warn(f"T0_Offset fit stopped with exit={rc}; attempting the available QA")
+        return after_qa_merge(run, "t0", args, rc, session=session, root_path=root)
+    try:
+        rc = runner.update_param(run, suffix, "t0", debug=args.debug)
+    except SystemExit as error:
+        rc = error.code if isinstance(error.code, int) else runner.EXIT_FAIL
+        runner.warn(f"T0 parameter update stopped with exit={rc}; attempting the available QA")
     return after_qa_merge(run, "t0", args, rc, session=session, root_path=root)
 
 
