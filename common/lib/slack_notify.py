@@ -655,3 +655,60 @@ def try_update_failure_message(
         )
     except _NOTIFY_TRANSPORT_ERRORS as exc:
         return False, _exc_message("try_update_failure_message", exc)
+
+
+#_____________________________________________________________________________
+def try_update_archived_failure_message(
+    run: int, history_index: int, key: str, text: str,
+    *, blocks: list | None = None,
+) -> tuple[bool, str]:
+    """Update an old thread action after a new run attempt archived it."""
+    path = state_path(run)
+    try:
+        with locked_path(path):
+            cfg, status = load_slack_config()
+            if status in ("missing", "disabled"):
+                return True, f"slack skip: {status}"
+            if status != "ok" or cfg is None:
+                return False, f"slack config: {status}"
+            state = load_state(run)
+            history = state.get("history")
+            if not isinstance(history, list) or not 0 <= history_index < len(history):
+                return False, "archived Slack thread no longer exists"
+            entry = history[history_index]
+            failures = entry.get("failures") if isinstance(entry, dict) else None
+            previous = failures.get(key) if isinstance(failures, dict) else None
+            if not isinstance(previous, dict):
+                return False, f"no archived failure note for key {key}"
+            channel = entry.get("channel_id")
+            ts = previous.get("ts")
+            if not isinstance(channel, str) or not channel or not isinstance(ts, str) or not ts:
+                return False, f"archived message location missing for key {key}"
+
+        payload: dict[str, Any] = {"channel": channel, "ts": ts, "text": text}
+        payload.update(colored_notice(text, blocks))
+        ok, _body, message = _api("chat.update", cfg["token"], payload)
+        if not ok:
+            return False, message
+
+        with locked_path(path):
+            state = load_state(run)
+            history = state.get("history")
+            if not isinstance(history, list) or not 0 <= history_index < len(history):
+                return True, "Slack message updated; archived local state was replaced"
+            entry = history[history_index]
+            failures = entry.get("failures") if isinstance(entry, dict) else None
+            previous = failures.get(key) if isinstance(failures, dict) else None
+            if not isinstance(previous, dict) or previous.get("ts") != ts:
+                return True, "Slack message updated; archived local state changed"
+            updated = dict(previous)
+            updated.update(text=text, ts=ts, color_layout=2)
+            failures[key] = updated
+            entry["failures"] = failures
+            history[history_index] = entry
+            state["history"] = history
+            if not save_state(run, state):
+                return False, "archived Slack state save failed"
+        return True, f"updated archived failure {key}"
+    except _NOTIFY_TRANSPORT_ERRORS as exc:
+        return False, _exc_message("update_archived_failure_message", exc)

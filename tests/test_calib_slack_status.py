@@ -162,4 +162,30 @@ class ParentStatusTests(unittest.TestCase):
             self.assertIn('current channel',status.refresh_parent(2977)[1])
         api.assert_not_called()
 
+    def test_cancelled_final_approval_is_shown_as_user_consultation_wait(self):
+        lane = self.lane('bcin', status='awaiting_final_approval', step='dc_reso', opts={})
+        subject_sha = status.calib_approval.subject_sha(
+            status.calib_approval.build_subject(2977, lane),
+        )
+        key = f"awaiting_final_approval:{subject_sha[:8]}"
+        self.thread(failures={key: {"text": "*run02977* 【中止】", "ts": "101.2"}})
+        text = status.summary_text(2977)
+        self.assertIn("中止・ユーザー相談待ち", text.splitlines()[0])
+        self.assertIn("承認投稿を中止", text)
+        self.assertNotIn("対応する最新の確認メッセージ", text)
+
+    def test_cancelled_approval_subject_is_not_reposted(self):
+        lane = self.lane('bcin', status='awaiting_final_approval', step='dc_reso', opts={})
+        subject = status.calib_approval.build_subject(2977, lane)
+        subject_sha = status.calib_approval.subject_sha(subject)
+        key = f"awaiting_final_approval:{subject_sha[:8]}"
+        failures = {key: {"text": "*run02977* 【中止】", "ts": "101.2"}}
+        with mock.patch.object(status.calib_approval, 'notify_awaiting_slack') as notify:
+            updated, errors = status._refresh_current_approval_posts(
+                2977, {}, [("bcin", lane)], failures,
+            )
+        self.assertEqual(updated, [])
+        self.assertEqual(errors, [])
+        notify.assert_not_called()
+
 if __name__ == '__main__': unittest.main()

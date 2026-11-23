@@ -69,6 +69,8 @@ def overall_phase(phases):
         return "✅ 承認済み"
     if "check" in phases:
         return "⚠ 要確認あり" + ("・ほかのレーンは実行中" if "running" in phases else "")
+    if "awaiting_cancelled" in phases:
+        return "⏸ 中止・ユーザー相談待ち"
     if "waiting" in phases:
         return "🟡 確認待ちあり" + ("・ほかのレーンは実行中" if "running" in phases else "")
     if "running" in phases:
@@ -127,6 +129,18 @@ def summary_text(run):
         if not state:
             continue
         phase, label = phase_of(state)
+        if phase == "awaiting":
+            try:
+                subject = calib_approval.build_subject(run, state)
+                subject_sha = calib_approval.subject_sha(subject)
+                action = (slack_notify.load_state(run).get("failures") or {}).get(
+                    f"awaiting_final_approval:{subject_sha[:8]}",
+                )
+                if "【中止】" in str((action or {}).get("text") or ""):
+                    phase = "awaiting_cancelled"
+                    label = "⏸ 処理完了・承認投稿を中止（再開相談待ち）"
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
         if global_approved:
             phase, label = "approved", "✅ 承認済み"
         phases.append(phase)
@@ -169,7 +183,17 @@ def summary_text(run):
     heading = f"*E72 Calibration · run{run:05d}* — {overall_phase(phases)}"
     lines.insert(0, heading)
     if any(p in ("waiting", "check", "awaiting") for p in phases):
-        lines.append("操作は、このスレッド内の対応する最新の確認メッセージから行ってください。")
+        action_notes = [
+            note for key, note in (slack_notify.load_state(run).get("failures") or {}).items()
+            if key.startswith(("awaiting_final_approval:", "step_gate:", "exit_check:", "phc_range_ask"))
+        ]
+        terminal_markers = ("【中止】", "【承認済み", "【停止・再開・置き換えにより無効】",
+                            "【状態更新・再実行により無効】", "【状態を照合できず無効】", "【置き換え済み")
+        if action_notes and all(any(marker in str(note.get("text") or "") for marker in terminal_markers)
+                                for note in action_notes):
+            lines.append("今回の承認・確認投稿は中止済みです。再開はユーザーと相談してから行います。")
+        else:
+            lines.append("操作は、このスレッド内の対応する最新の確認メッセージから行ってください。")
     if stamps:
         stamp = max(stamps)
         try:
@@ -336,8 +360,11 @@ def start_status_loop(*, config_path=None, interval_s=POLL_SECONDS):
                     run = int(path.parent.name.removeprefix("run"))
                     ok, message = refresh_parent(run, config_path=config_path)
                     refresh_review_colors(run)
+                    actions_ok, actions_message = refresh_stale_action_messages(run)
                     if not ok:
                         print(f"[Warning] Slack status run{run:05d}: {message}", flush=True)
+                    if not actions_ok:
+                        print(f"[Warning] Slack actions run{run:05d}: {actions_message}", flush=True)
                     if message != "unchanged" and not message.startswith(("skip:", "slack skip:")):
                         stop.wait(1.3)
                 except Exception as exc:
@@ -347,3 +374,211 @@ def start_status_loop(*, config_path=None, interval_s=POLL_SECONDS):
     threading.Thread(target=refresh, name="calib-slack-status", daemon=True).start()
     atexit.register(stop.set)
     return stop
+
+
+def _dispatch_states(run):
+    directory = Path(config.OUTPUT_DIR) / "calib" / f"run{int(run):05d}"
+    parent = read_object(directory / "calib_dispatch_state.json")
+    rows = [("", parent)] if parent else []
+    for lane in LANES:
+        state = read_object(directory / "lanes" / lane / "calib_dispatch_state.json")
+        if state:
+            rows.append((lane, state))
+    return parent, rows
+
+
+#_____________________________________________________________________________
+def _action_status(run, key, parent, states):
+    if key.startswith("awaiting_final_approval:"):
+        short_sha = key.split(":", 1)[1]
+        matches = []
+        for lane, state in states:
+            if not calib_approval.is_process_complete(state):
+                continue
+            try:
+                subject = calib_approval.build_subject(int(run), state)
+                subject_sha = calib_approval.subject_sha(subject)
+            except (OSError, ValueError, TypeError, KeyError):
+                continue
+            if subject_sha.startswith(short_sha):
+                matches.append((lane, state))
+        lane_states = [state for lane, state in states if lane]
+        global_approved = (
+            parent.get("status") == "approved" and lane_states
+            and all(calib_approval.effective_status(state) in
+                    ("awaiting_final_approval", "approved", "finished")
+                    for state in lane_states)
+        )
+        if global_approved or any(
+                calib_approval.effective_status(state) == "approved"
+                for _lane, state in matches):
+            return "承認済み"
+        if len(matches) == 1 and calib_approval.effective_status(matches[0][1]) == "awaiting_final_approval":
+            return None
+        return "状態更新・再実行により無効"
+
+    if key.startswith(("step_gate:", "exit_check:")):
+        parts = key.split(":")
+        expected_source = "step_gate" if parts[0] == "step_gate" else "exit_check"
+        try:
+            index = int(parts[1])
+            step = parts[2]
+        except (IndexError, ValueError):
+            return "状態を照合できず無効"
+        lane = ""
+        if expected_source == "step_gate" and len(parts) >= 5 and parts[3] in LANES:
+            lane = parts[3]
+            hold_id = parts[4]
+        else:
+            hold_id = parts[3] if len(parts) >= 4 else ""
+        for state_lane, state in states:
+            if lane and state_lane != lane:
+                continue
+            hold = state.get("hold") or {}
+            actual_id = str(hold.get("id") or "noid")
+            actual_step = str(hold.get("step") or state.get("step") or "")
+            actual_index = hold.get("index", state.get("index"))
+            if (state.get("status") == "held" and hold.get("source") == expected_source
+                    and hold.get("decision") is None and actual_id == hold_id
+                    and actual_step == step and actual_index == index):
+                return None
+        return "停止・再開・置き換えにより無効"
+
+    if key.startswith("phc_range_ask"):
+        try:
+            from . import phc_range_gate
+            pending = phc_range_gate.pending_phc_ask(int(run))
+        except (OSError, ValueError, TypeError):
+            pending = False
+        live_hold = any(
+            state.get("status") == "held"
+            and (state.get("hold") or {}).get("decision") is None
+            and "phc_range_proposal" in str((state.get("hold") or {}).get("reason") or "")
+            for _lane, state in states
+        )
+        return None if pending and live_hold else "PHC確認が終了・置き換え済み"
+    return None
+
+
+#_____________________________________________________________________________
+def _archived_action_status(run, key):
+    if key.startswith("awaiting_final_approval:"):
+        short_sha = key.split(":", 1)[1]
+        journal = Path(config.OUTPUT_DIR) / "calib" / f"run{int(run):05d}" / "approval_journal.jsonl"
+        try:
+            for line in journal.read_text(encoding="utf-8").splitlines():
+                row = json.loads(line)
+                if row.get("event") == "approve" and str(row.get("subject_sha") or "").startswith(short_sha):
+                    return "承認済み（記録あり）・旧スレッドの操作は終了"
+        except (OSError, ValueError):
+            pass
+    if key.startswith(("step_gate:", "exit_check:")):
+        parts = key.split(":")
+        hold_id = parts[-1] if len(parts) > 3 else ""
+        journal = Path(config.OUTPUT_DIR) / "calib" / f"run{int(run):05d}" / "hold_journal.jsonl"
+        try:
+            for line in journal.read_text(encoding="utf-8").splitlines():
+                row = json.loads(line)
+                if row.get("event") == "decide" and str(row.get("hold_id") or "noid") == hold_id:
+                    action = row.get("action") or "操作"
+                    label = {"continue": "再開", "refit": "再計算",
+                             "resi-again": "resiから再実行", "stop": "停止"}.get(action, "操作")
+                    return f"{label}済み・旧スレッドの操作は終了"
+        except (OSError, ValueError):
+            pass
+    return "置き換え済み・旧スレッドの操作は終了"
+
+
+#_____________________________________________________________________________
+def _refresh_current_approval_posts(run, parent, states, failures):
+    """Replace stale approval subjects with a fresh, still-pending review post."""
+    lane_rows = [(lane, state) for lane, state in states if lane]
+    candidates = lane_rows or ([('', parent)] if parent else [])
+    updated = []
+    errors = []
+    for lane, state in candidates:
+        if calib_approval.effective_status(state) != calib_approval.STATUS_AWAITING:
+            continue
+        if not calib_approval.is_process_complete(state):
+            continue
+        subject = calib_approval.build_subject(int(run), state)
+        if calib_approval.subject_missing(subject):
+            continue
+        from . import calib_anomaly
+        check_reason = calib_anomaly.read_check_reason(int(run))
+        if "qa_delivery_failed" in check_reason:
+            continue
+        subject_sha = calib_approval.subject_sha(subject)
+        key = f"awaiting_final_approval:{subject_sha[:8]}"
+        previous = failures.get(key)
+        previous_text = str(previous.get("text") or "") if isinstance(previous, dict) else ""
+        if "最終承認待ち" in previous_text or "【中止】" in previous_text:
+            continue
+        ok, message = calib_approval.notify_awaiting_slack(
+            int(run), subject_sha, state,
+        )
+        if not ok:
+            errors.append(message)
+            continue
+        calib_approval.append_approval_journal(int(run), {
+            "event": "subject_refreshed",
+            "subject_sha": subject_sha,
+            "lane": lane or None,
+            "reason": "current_review_subject_changed",
+        })
+        updated.append(message)
+    return updated, errors
+
+
+#_____________________________________________________________________________
+def refresh_stale_action_messages(run):
+    """Remove buttons from confirmations whose dispatch state is no longer active."""
+    state = slack_notify.load_state(int(run))
+    if not state:
+        return True, "no Slack state"
+    parent, dispatch_states = _dispatch_states(run)
+    updated = []
+    errors = []
+    active_failures = state.get("failures") or {}
+    for key, note in active_failures.items():
+        if not isinstance(note, dict) or not isinstance(key, str):
+            continue
+        if not key.startswith(("awaiting_final_approval:", "step_gate:", "exit_check:", "phc_range_ask")):
+            continue
+        if any(marker in str(note.get("text") or "") for marker in
+               ("【承認済み", "【中止】", "【停止・再開・置き換えにより無効】", "【状態更新・再実行により無効】", "【状態を照合できず無効】", "【置き換え済み")):
+            continue
+        terminal = _action_status(run, key, parent, dispatch_states)
+        if terminal is None:
+            continue
+        text = f"*run{int(run):05d}* 【{terminal}】\nこの確認は現在の較正状態と一致しないため、操作ボタンを削除しました。最新のレーン状態を確認してください。"
+        ok, message = slack_notify.try_update_failure_message(int(run), key, text)
+        (updated if ok else errors).append(message)
+
+    refreshed, refresh_errors = _refresh_current_approval_posts(
+        int(run), parent, dispatch_states, active_failures,
+    )
+    updated.extend(refreshed)
+    errors.extend(refresh_errors)
+
+    for history_index, entry in enumerate(state.get("history") or []):
+        if not isinstance(entry, dict):
+            continue
+        for key, note in (entry.get("failures") or {}).items():
+            if not isinstance(note, dict) or not isinstance(key, str):
+                continue
+            if not key.startswith(("awaiting_final_approval:", "step_gate:", "exit_check:", "phc_range_ask")):
+                continue
+            if any(marker in str(note.get("text") or "") for marker in
+                   ("【承認済み", "【中止】", "【停止・再開", "【状態更新", "【置き換え済み")):
+                continue
+            terminal = _archived_action_status(run, key)
+            text = f"*run{int(run):05d}* 【{terminal}】\nこの旧スレッドの操作ボタンを削除しました。最新の較正スレッドを参照してください。"
+            ok, message = slack_notify.try_update_archived_failure_message(
+                int(run), history_index, key, text,
+            )
+            (updated if ok else errors).append(message)
+
+    if errors:
+        return False, "; ".join(errors)
+    return True, "; ".join(updated) if updated else "unchanged"

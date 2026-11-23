@@ -1171,12 +1171,12 @@ def do_clear_channel(cfg, mode, det, channel, reason):
 
 
 #_____________________________________________________________________________
-def resolve_approval_state(run):
-    """Pick the state file approve/revoke should read/write.
+def resolve_approval_state(run, expected_subject_sha=None):
+    """Pick the completed state whose QA subject was presented for approval.
 
-    Returns (state_dict, lane_id) where lane_id='' means top-level.
-    Prefers a process-complete top state; otherwise a single lane-only
-    complete state (hodo-only / one DC lane).
+    Returns (state_dict, lane_id) where lane_id='' means top-level. A Slack
+    approval carries the subject hash shown in that lane's message; use it to
+    select the matching lane even while sibling lanes are still running.
     """
     top = read_state(run, lane="")
     lane_rows = []
@@ -1184,6 +1184,24 @@ def resolve_approval_state(run):
         st = read_state_file(path)
         if isinstance(st, dict) and st.get("status"):
             lane_rows.append((path.parent.name, st))
+
+    expected_sha = str(expected_subject_sha or "").strip()
+    if expected_sha:
+        candidates = ([ ("", top) ] if top else []) + lane_rows
+        matches = []
+        for lane, state in candidates:
+            if not calib_approval.is_process_complete(state):
+                continue
+            try:
+                subject = calib_approval.build_subject(run, state)
+                subject_sha = calib_approval.subject_sha(subject)
+            except (OSError, ValueError, TypeError, KeyError):
+                continue
+            if subject_sha == expected_sha:
+                matches.append((state, lane))
+        if len(matches) == 1:
+            return matches[0]
+        return None, ""
 
     if top and calib_approval.is_process_complete(top):
         return top, ""
@@ -1204,8 +1222,15 @@ def resolve_approval_state(run):
 #_____________________________________________________________________________
 def do_approve(cfg, note, via, user_id, expected_subject_sha=None):
     via = via or "cli"
-    st, state_lane = resolve_approval_state(cfg["run"])
+    st, state_lane = resolve_approval_state(
+        cfg["run"], expected_subject_sha=expected_subject_sha,
+    )
     if st is None:
+        if expected_subject_sha:
+            runner.fail(
+                f"run{cfg['run']:05d}: approval subject changed or no completed lane matches "
+                "the viewed approval subject; reload the latest QA message"
+            )
         runner.fail(f"run{cfg['run']:05d}: not started; cannot approve")
     steps = (st.get("plan") or {}).get("steps") or []
     raw_steps = [{row["name"]: row.get("opts") or {}} if isinstance(row, dict) and "name" in row else row
@@ -1298,10 +1323,17 @@ def do_approve(cfg, note, via, user_id, expected_subject_sha=None):
 
 
 #_____________________________________________________________________________
-def do_revoke(cfg, reason):
+def do_revoke(cfg, reason, expected_subject_sha=None):
     reason = (reason or "manual revoke").strip() or "manual revoke"
-    st, state_lane = resolve_approval_state(cfg["run"])
+    st, state_lane = resolve_approval_state(
+        cfg["run"], expected_subject_sha=expected_subject_sha,
+    )
     if st is None:
+        if expected_subject_sha:
+            runner.fail(
+                f"run{cfg['run']:05d}: approval subject changed or no completed lane matches "
+                "the viewed approval subject; reload the latest QA message"
+            )
         runner.fail(f"run{cfg['run']:05d}: not started; cannot revoke")
     if not calib_approval.is_process_complete(st):
         runner.fail(
@@ -2260,7 +2292,7 @@ def parse_args():
     p.add_argument("--user-id", default=None,
                    help="approve: Slack user id when --via slack")
     p.add_argument("--subject-sha", default=None,
-                   help="approve: require this viewed subject_sha (Web/Slack pin)")
+                   help="approve/revoke: select and pin the viewed subject_sha")
     p.add_argument("--mode", default=None,
                    help="flag-channel/clear-channel: calib mode (e.g. hdprm)")
     p.add_argument("--det", default=None,
@@ -2312,7 +2344,7 @@ def main():
     if a.command == "revoke":
         if a.dry_run:
             runner.warn("--dry-run ignored for revoke")
-        do_revoke(cfg, a.reason)
+        do_revoke(cfg, a.reason, a.subject_sha)
     if a.command == "flag-channel":
         if a.dry_run:
             runner.warn("--dry-run ignored for flag-channel")

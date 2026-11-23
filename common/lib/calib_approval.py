@@ -803,7 +803,7 @@ def awaiting_action_blocks(
                     "type": "button",
                     "action_id": "calib_revoke_run",
                     "text": {"type": "plain_text", "text": "承認を取り消す"},
-                    "value": run_s,
+                    "value": f"{run_s}:{sha}",
                 },
             ],
         },

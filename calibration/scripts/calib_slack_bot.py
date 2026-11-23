@@ -197,7 +197,7 @@ def build_app(bot_cfg):
                     blocks.append({"type": "actions", "elements": [{
                         "type": "button", "action_id": "calib_revoke_run",
                         "text": {"type": "plain_text", "text": "承認を取り消す"},
-                        "value": value.split(":")[0],
+                        "value": value,
                     }]})
                 from common.lib import slack_notify
                 layout = slack_notify.colored_notice(result, blocks)

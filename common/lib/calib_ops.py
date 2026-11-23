@@ -188,7 +188,7 @@ def parse_calib_text(
         return None, None, USAGE, {}
     token = parts[1]
     extras: dict[str, Any] = {}
-    if op == "approve" and ":" in token:
+    if op in ("approve", "revoke") and ":" in token:
         run_s, sha = token.split(":", 1)
         try:
             run = int(run_s)
@@ -198,7 +198,7 @@ def parse_calib_text(
             return None, None, "run must be >= 1", {}
         sha = sha.strip()
         if not sha:
-            return None, None, "approve subject_sha after ':' must be non-empty", {}
+            return None, None, f"{op} subject_sha after ':' must be non-empty", {}
         extras["subject_sha"] = sha
         return op, run, "", extras
     if op in ("proceed", "retry", "resi-again", "gate-stop", "phc-finish") and ":" in token:
@@ -597,10 +597,11 @@ def run_dispatch(
         cmd += ["--lane", lane]
     if command == "decide" and user_id:
         cmd += ["--user-id", user_id]
-    if command == "approve":
-        cmd += ["--via", "slack"]
-        if user_id:
-            cmd += ["--user-id", str(user_id)]
+    if command in ("approve", "revoke"):
+        if command == "approve":
+            cmd += ["--via", "slack"]
+            if user_id:
+                cmd += ["--user-id", str(user_id)]
         if subject_sha:
             cmd += ["--subject-sha", str(subject_sha)]
     if command == "hold":
