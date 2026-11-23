@@ -1,4 +1,5 @@
 """Tests for Hodo group input handling."""
+import os
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,7 @@ if str(REPO / "calibration" / "scripts") not in sys.path:
 
 from common.lib import hodo_group
 import iterate_hodo_chain as chain
+import adopt_hdphc_round as adopt
 
 
 class HodoGroupTests(unittest.TestCase):
@@ -38,6 +40,54 @@ class HodoGroupTests(unittest.TestCase):
         self.assertEqual(loaded["runs"], [2601, 2602])
         self.assertEqual(loaded["calib_particle"], "pion")
         self.assertEqual(loaded["hdphc_iter"], 2)
+
+    def test_representative_run_resolves_the_group_root(self):
+        config_dir = self.root / "caliblist"
+        config_dir.mkdir()
+        (config_dir / "group.yml").write_text(
+            "HODO_GROUP:\n  runs: [2601, 2602, 2603]\n"
+            "  representative_run: 2601\n  calib_particle: pion\n",
+            encoding="utf-8",
+        )
+        ordinary = self.root / "run02601_Hodo.root"
+        old_scratch = hodo_group.config.SCRATCH_DIR
+        hodo_group.config.SCRATCH_DIR = self.root / "scratch"
+        self.addCleanup(setattr, hodo_group.config, "SCRATCH_DIR", old_scratch)
+
+        resolved, group = hodo_group.resolve_representative_input(
+            2601, ordinary, config_dir=config_dir,
+        )
+
+        self.assertEqual(group["name"], "group")
+        self.assertEqual(resolved, self.root / "scratch" / "hodo_groups" / "group"
+                         / "run02601_Hodo.root")
+
+    def test_nonrepresentative_run_keeps_ordinary_root(self):
+        config_dir = self.root / "caliblist"
+        config_dir.mkdir()
+        (config_dir / "group.yml").write_text(
+            "HODO_GROUP:\n  runs: [2601, 2602, 2603]\n"
+            "  representative_run: 2601\n  calib_particle: pion\n",
+            encoding="utf-8",
+        )
+        ordinary = self.root / "run02602_Hodo.root"
+        resolved, group = hodo_group.resolve_representative_input(
+            2602, ordinary, config_dir=config_dir,
+        )
+        self.assertIsNone(group)
+        self.assertEqual(resolved, ordinary)
+
+    def test_duplicate_representative_configuration_is_rejected(self):
+        config_dir = self.root / "caliblist"
+        config_dir.mkdir()
+        for name in ("group_a", "group_b"):
+            (config_dir / f"{name}.yml").write_text(
+                "HODO_GROUP:\n  runs: [2601, 2602]\n"
+                "  representative_run: 2601\n  calib_particle: pion\n",
+                encoding="utf-8",
+            )
+        with self.assertRaisesRegex(ValueError, "multiple Hodo groups"):
+            hodo_group.group_for_representative_run(2601, config_dir=config_dir)
 
     def test_merge_inputs_is_atomic_and_uses_all_members(self):
         old_scratch = hodo_group.config.SCRATCH_DIR
@@ -133,6 +183,52 @@ class HodoGroupTests(unittest.TestCase):
         self.assertTrue(all(call[2]["local"] for call in decodes))
         self.assertEqual(runlist, chain.calib_runlist.hodo_runlist_path(2601))
         self.assertEqual(merge.call_args.args[0], self.group)
+
+
+    def test_adopt_decode_refreshes_all_group_members_and_merges_them(self):
+        runlist = self.root / "member.yml"
+        runlist.write_text("sample\n", encoding="utf-8")
+        sources = {}
+        for member_run in self.group["runs"]:
+            source = self.root / f"run{member_run}_Hodo.root"
+            source.write_bytes(b"root")
+            sources[member_run] = source
+        create_calls = []
+        decode_calls = []
+        with patch.object(adopt.calib_runlist, "run_create_runlist",
+                          side_effect=lambda *args, **kwargs: create_calls.append((args, kwargs))), \
+             patch.object(adopt.calib_runlist, "hodo_runlist_path", return_value=runlist), \
+             patch.object(adopt.decode_run, "run_decode",
+                          side_effect=lambda path: decode_calls.append(path)), \
+             patch.object(adopt.hodo_btof_monitor, "hodo_root",
+                          side_effect=lambda run: sources[run]), \
+             patch.object(adopt.hodo_group, "merge_inputs",
+                          return_value=self.root / "merged.root") as merge:
+            output = adopt.decode_after_restore(2601, "K", group=self.group)
+
+        self.assertEqual(output, self.root / "merged.root")
+        self.assertEqual([args[0][1] for args in create_calls], self.group["runs"])
+        self.assertTrue(all(args[0][0] == "--hodo" and args[0][2] == "K"
+                            and args[1] == {"ref": 2601} for args in create_calls))
+        self.assertEqual(decode_calls, [runlist] * len(self.group["runs"]))
+        self.assertEqual(merge.call_args.args[1], [sources[run] for run in self.group["runs"]])
+
+    def test_run_hodo_sets_group_name_and_merged_input_environment(self):
+        import argparse
+        import run_hodo
+
+        merged = self.root / "merged.root"
+        merged.write_bytes(b"root")
+        group = {"name": "trial_group", "runs": [2601, 2602],
+                 "representative_run": 2601}
+        args = argparse.Namespace(input_root=None, group_name=None, mode="hdphc",
+                                  runs=[2601])
+        with patch.object(run_hodo.hodo_group, "resolve_representative_input",
+                          return_value=(merged, group)), patch.dict("os.environ", {}, clear=True):
+            run_hodo.configure_group_input(args)
+            self.assertEqual(args.group_name, "trial_group")
+            self.assertEqual(os.environ["E72_HODO_GROUP_INPUT_ROOT"], str(merged.resolve()))
+            self.assertEqual(os.environ["E72_HODO_GROUP_NAME"], "trial_group")
 
 
 if __name__ == "__main__":

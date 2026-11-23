@@ -20,6 +20,7 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 from common.lib import (  # noqa: E402
     config,
+    hodo_group,
     hodo_qa_pdf,
     phc_range_gate,
     qa_session,
@@ -352,6 +353,26 @@ PER_RUN = {"hdprm": do_hdprm, "t0": do_t0, "hdphc": do_hdphc}
 
 
 #_____________________________________________________________________________
+def configure_group_input(args):
+    """Use the stable merged ROOT when a single representative run is selected."""
+    if args.input_root is None and args.group_name:
+        runner.fail("--group-name requires --input-root")
+    if args.input_root is None and args.mode != "htof" and len(args.runs) == 1:
+        default_root = config.DATA_DIR / f"run{args.runs[0]:05d}_Hodo.root"
+        root, group = hodo_group.resolve_representative_input(args.runs[0], default_root)
+        if group:
+            args.input_root = root
+            args.group_name = group["name"]
+    if args.input_root is not None:
+        if args.mode == "htof" or len(args.runs) != 1 or not args.group_name:
+            runner.fail("--input-root requires one representative run, --group-name, and a non-htof mode")
+        if not args.input_root.is_file():
+            runner.fail(f"group input ROOT not found: {args.input_root}")
+        os.environ["E72_HODO_GROUP_INPUT_ROOT"] = str(args.input_root.resolve())
+        os.environ["E72_HODO_GROUP_NAME"] = str(args.group_name)
+
+
+#_____________________________________________________________________________
 def main():
     parser = runner.base_parser(__doc__, ["hdprm", "t0", "hdphc", "htof"])
     parser.add_argument("--ftof", action="store_true",
@@ -385,14 +406,7 @@ def main():
         runner.fail("--adopted-round must be >= 0")
     if args.adopted_round is not None and not args.qa_only:
         runner.fail("--adopted-round requires --qa-only")
-    if args.input_root is not None:
-        if args.mode == "htof" or len(args.runs) != 1 or not args.group_name:
-            runner.fail("--input-root requires one representative run, --group-name, and a non-htof mode")
-        if not args.input_root.is_file():
-            runner.fail(f"group input ROOT not found: {args.input_root}")
-        os.environ["E72_HODO_GROUP_INPUT_ROOT"] = str(args.input_root.resolve())
-    elif args.group_name:
-        runner.fail("--group-name requires --input-root")
+    configure_group_input(args)
     suffix = runner.suffix_of(args)
     runner.info(f"mode {args.mode}, suffix {suffix}" + (", FTOF set" if args.ftof else "")
                 + (", --debug (no param written)" if args.debug else "")

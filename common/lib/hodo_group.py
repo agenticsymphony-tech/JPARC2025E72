@@ -75,6 +75,32 @@ def load_group(config_path) -> dict[str, Any] | None:
 
 
 #_____________________________________________________________________________
+def group_for_representative_run(run: int, config_dir=None) -> dict[str, Any] | None:
+    """Find the unique configured Hodo group represented by `run`."""
+    if config_dir is None:
+        config_dir = Path(__file__).resolve().parents[2] / "calibration" / "caliblist"
+    config_dir = Path(config_dir)
+    matches = []
+    for path in sorted(config_dir.glob("*.yml")):
+        group = load_group(path)
+        if group and group["representative_run"] == int(run):
+            matches.append(group)
+    if len(matches) > 1:
+        names = ", ".join(group["name"] for group in matches)
+        raise ValueError(f"run{int(run):05d} represents multiple Hodo groups: {names}")
+    return matches[0] if matches else None
+
+
+#_____________________________________________________________________________
+def resolve_representative_input(run: int, default_path, config_dir=None):
+    """Return (input ROOT, group) for a representative run or its ordinary file."""
+    group = group_for_representative_run(run, config_dir=config_dir)
+    if group:
+        return input_path(group["name"], group["representative_run"]), group
+    return Path(default_path), None
+
+
+#_____________________________________________________________________________
 def group_dir(name: str) -> Path:
     if not re.fullmatch(r"[A-Za-z0-9_-]+", str(name)):
         raise ValueError(f"invalid Hodo group name: {name!r}")

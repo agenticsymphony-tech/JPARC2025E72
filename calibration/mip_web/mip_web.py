@@ -23,7 +23,7 @@ import uproot
 
 PROJECT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT))
-from common.lib import config, fit_overrides, hodo_selection  # noqa: E402
+from common.lib import config, fit_overrides, hodo_group, hodo_selection  # noqa: E402
 from common.lib.calib_state_io import locked_path, write_json  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -58,7 +58,8 @@ class App:
             self.work = self.work / "t0"
         self.work.mkdir(parents=True, exist_ok=True)
         self.staging_path = self.base / f"{'t0' if mode == 't0' else 'mip'}_web_{particle}.json"
-        self.root = Path(config.DATA_DIR) / f"run{run:05d}_Hodo.root"
+        default_root = Path(config.DATA_DIR) / f"run{run:05d}_Hodo.root"
+        self.root, self.hodo_group = hodo_group.resolve_representative_input(run, default_root)
         self.lock = threading.RLock()
         self.preview_lock = threading.Lock()
         self.cache = {}
@@ -158,6 +159,8 @@ class App:
         except (ValueError, OSError) as error:
             gate = {"hold_id": None, "reason": str(error)}
         return {"run": self.run, "particle": self.particle, "mode": self.mode,
+                "hodo_group": self.hodo_group["name"] if self.hodo_group else None,
+                "input_root": str(self.root),
                 "input_selection": hodo_selection.histogram_particle(self.run, self.particle),
                 "fingerprint": doc["fingerprint"],
                 "revision": doc["revision"], "staged": doc["staged"], "notice": doc.get("notice", ""),
@@ -506,7 +509,9 @@ class Portal:
             if not match or path.parent.name != "run"+match[1]:
                 continue
             run = int(match[1])
-            if not (Path(config.DATA_DIR) / f"run{run:05d}_Hodo.root").is_file():
+            default_root = Path(config.DATA_DIR) / f"run{run:05d}_Hodo.root"
+            input_root, _ = hodo_group.resolve_representative_input(run, default_root)
+            if not input_root.is_file():
                 continue
             mode = "t0" if match[2] == "T0_Offset" else "hdprm"
             try:
@@ -560,8 +565,11 @@ class Portal:
         mode = query.get("mode", ["hdprm"])[0]
         if mode not in ("hdprm", "t0"):
             raise ValueError("unknown Hodo tuning mode")
-        if not (Path(config.DATA_DIR) / f"run{run:05d}_Hodo.root").is_file():
-            raise ValueError(f"run{run:05d}のHodo decodeがありません")
+        default_root = Path(config.DATA_DIR) / f"run{run:05d}_Hodo.root"
+        input_root, group = hodo_group.resolve_representative_input(run, default_root)
+        if not input_root.is_file():
+            label = "Hodo group ROOT" if group else "Hodo decode"
+            raise ValueError(f"run{run:05d}の{label}がありません: {input_root}")
         particle = query.get("particle", [None])[0] or self.infer_particle(run, mode)
         if particle not in ("Pi", "K"):
             raise ValueError("粒子はPiまたはKを選んでください")

@@ -42,6 +42,20 @@ class MipWebTests(unittest.TestCase):
         fitted = self.app.fit(self.request)
         return self.app.stage({**self.request, "receipt": fitted["receipt"]})
 
+    def test_representative_run_uses_merged_group_root(self):
+        group_root = Path(self.directory.name) / "merged" / "run00012_Hodo.root"
+        group_root.parent.mkdir()
+        group_root.write_bytes(b"merged-root")
+        group = {"name": "beam_group", "runs": [12, 13], "representative_run": 12}
+        with patch.object(web.hodo_group, "resolve_representative_input",
+                          return_value=(group_root, group)) as resolve:
+            app = web.App(12)
+        resolve.assert_called_once()
+        self.assertEqual(app.root, group_root)
+        self.assertEqual(app.hodo_group, group)
+        self.assertEqual(app.state()["input_root"], str(group_root))
+        self.assertEqual(app.state()["hodo_group"], "beam_group")
+
     def test_fit_alone_does_not_stage_or_write(self):
         self.app.fit(self.request)
         self.assertFalse(self.app.state()["staged"])

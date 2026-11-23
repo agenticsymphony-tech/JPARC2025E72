@@ -17,7 +17,7 @@ import uproot
 
 MYANALYSIS = Path(__file__).resolve().parents[2]
 sys.path.append(str(MYANALYSIS))
-from common.lib import channel_flags, config, fit_overrides, runner  # noqa: E402
+from common.lib import channel_flags, config, fit_overrides, hodo_group, runner  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 HTML = HERE / "hodo_fit_web.html"
@@ -27,7 +27,12 @@ DEFAULT_MODE = "hdprm"
 
 #_____________________________________________________________________________
 def hodo_root(run: int, suffix: str) -> Path:
-    return Path(config.DATA_DIR) / f"run{int(run):05d}_Hodo.root"
+    default_root = Path(config.DATA_DIR) / f"run{int(run):05d}_Hodo.root"
+    return hodo_group.resolve_representative_input(run, default_root)[0]
+
+
+def hodo_group_for_run(run: int):
+    return hodo_group.group_for_representative_run(run)
 
 
 #_____________________________________________________________________________
@@ -97,8 +102,12 @@ def refit_bh2(run: int, suffix: str) -> tuple[bool, str]:
         (exe,) = runner.require_bins("BH2_HDPRM")
     except SystemExit as exc:
         return False, str(exc)
-    root = runner.input_root(run, "Hodo", suffix, force=False)
+    group = hodo_group_for_run(run)
+    root = runner.checked_root(hodo_root(run, suffix), suffix, force=False)
     env = os.environ.copy()
+    if group:
+        env["E72_HODO_GROUP_INPUT_ROOT"] = str(root)
+        env["E72_HODO_GROUP_NAME"] = group["name"]
     env["E72_FIT_OVERRIDE"] = str(flat)
     try:
         result = subprocess.run(
@@ -144,8 +153,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, HTML.read_bytes(), "text/html; charset=utf-8")
             return
         if u.path == "/meta":
+            first_group = hodo_group_for_run(self.first_run) if self.first_run else None
             self._json(200, {
                 "first": self.first_run,
+                "hodo_group": first_group["name"] if first_group else None,
                 "suffix": self.suffix,
                 "dets": ["BH2", "CVC", "T1", "SAC3"],
                 "modes": ["hdprm", "t0", "hdphc", "htofprm"],
@@ -182,6 +193,8 @@ class Handler(BaseHTTPRequestHandler):
                 "n_seg": n_seg(det),
                 "hist": hist,
                 "hist_error": err,
+                "input_root": str(hodo_root(run, suffix)),
+                "hodo_group": (hodo_group_for_run(run) or {}).get("name"),
                 "fit": load_fit_vals(run, det, seg, suffix),
                 "override": ov,
                 "fit_key": key,
@@ -232,8 +245,12 @@ class Handler(BaseHTTPRequestHandler):
             except SystemExit as exc:
                 self._json(400, {"ok": False, "message": str(exc)})
                 return
-            root = runner.input_root(run, "Hodo", suffix, force=False)
+            group = hodo_group_for_run(run)
+            root = runner.checked_root(hodo_root(run, suffix), suffix, force=False)
             env = os.environ.copy()
+            if group:
+                env["E72_HODO_GROUP_INPUT_ROOT"] = str(root)
+                env["E72_HODO_GROUP_NAME"] = group["name"]
             env["E72_FIT_OVERRIDE"] = str(flat)
             try:
                 result = subprocess.run(
