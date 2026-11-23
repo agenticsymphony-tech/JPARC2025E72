@@ -294,7 +294,9 @@ def hodo_group_memberships():
                             'calib_particle': group['calib_particle']}
                 if (not isinstance(state, dict) or type(state.get('schema')) is not int
                         or state.get('schema') != 1
-                        or any(state.get(key) != value for key, value in expected.items())
+                        or state.get('group', state.get('name')) != expected['group']
+                        or any(state.get(key) != value for key, value in expected.items()
+                               if key != 'group')
                         or not isinstance(state.get('status'), str)):
                     raise ValueError('group status does not match configuration')
                 status = state['status']
