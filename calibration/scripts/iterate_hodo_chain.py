@@ -26,6 +26,7 @@ from common.lib import (  # noqa: E402
     config,
     decode_run,
     hodo_btof_monitor,
+    hodo_group,
     hodo_hdphc_rounds,
     hodo_qa_pdf,
     runner,
@@ -36,12 +37,14 @@ RUN_HODO = SCRIPT_DIR / "run_hodo.py"
 MYRUN = config.ANALYZER_DIR / "runmanager" / "myrun.py"
 OK_DRIVER = (runner.EXIT_OK, runner.EXIT_FAIL, runner.EXIT_NOT_CONVERGED,
              runner.EXIT_CHECK, runner.EXIT_SKIP)
+ACTIVE_GROUP = None
+ACTIVE_STAGE = "starting"
 
 
 #_____________________________________________________________________________
 def hodo_cmd(
     run, mode, kaon, ftof, force, skip_qa=False, qa_only=False, adopted_round=None,
-    hdphc_round=None, hdphc_rounds=None,
+    hdphc_round=None, hdphc_rounds=None, input_root=None, group_name=None,
 ):
     parts = ["python3", str(RUN_HODO), str(run), mode]
     if kaon:
@@ -50,6 +53,8 @@ def hodo_cmd(
         parts.append("--ftof")
     if force:
         parts.append("--force")
+    if input_root is not None:
+        parts += ["--input-root", str(input_root), "--group-name", str(group_name)]
     if hdphc_round is not None:
         parts.append(f"--hdphc-round {int(hdphc_round)}")
     if hdphc_rounds is not None:
@@ -83,21 +88,43 @@ def run_hodo_ok(run, cmd, label):
 
 
 #_____________________________________________________________________________
-def stage_prepare_and_decode(run, kaon, stage, *, local, dry_run):
-    """create_runlist for hodo stage, then myrun decode. Returns runlist path."""
+def group_input_path(a):
+    if getattr(a, "group", None):
+        return hodo_group.input_path(a.group["name"], a.group["representative_run"])
+    return hodo_btof_monitor.hodo_root(a.run)
+
+
+#_____________________________________________________________________________
+def stage_prepare_and_decode(run, kaon, stage, *, local, dry_run, group=None):
+    """Prepare Hodo inputs and return the representative runlist."""
     suffix = calib_runlist.hodo_suffix(kaon, stage)
-    calib_runlist.run_create_runlist("--hodo", run, suffix, dry_run=dry_run)
-    runlist = (
-        config.ANALYZER_DIR / "runmanager" / "runlist" / config.SUB_DIR
-        / f"hodo_run{run:05d}.yml"
-    )
-    if dry_run:
-        decode_run.run_decode(runlist, dry_run=True, local=local)
-        return runlist
-    if not runlist.is_file():
-        runner.fail(f"hodo runlist missing after create_runlist: {runlist}")
-    decode_run.run_decode(runlist, local=local)
-    return runlist
+    runs = group["runs"] if group else [run]
+    representative = group["representative_run"] if group else None
+    runlists = []
+    for member_run in runs:
+        calib_runlist.run_create_runlist(
+            "--hodo", member_run, suffix, ref=representative, dry_run=dry_run,
+        )
+        runlist = calib_runlist.hodo_runlist_path(member_run)
+        runlists.append(runlist)
+        if dry_run:
+            decode_run.run_decode(runlist, dry_run=True, local=local)
+        else:
+            if not runlist.is_file():
+                runner.fail(f"hodo runlist missing after create_runlist: {runlist}")
+            decode_run.run_decode(runlist, local=local)
+    if group:
+        sources = [hodo_btof_monitor.hodo_root(member_run) for member_run in runs]
+        if dry_run:
+            output = hodo_group.input_path(group["name"], group["representative_run"])
+            print(f"[dry-run] hadd -f {output} " + " ".join(str(path) for path in sources))
+        else:
+            try:
+                merged = hodo_group.merge_inputs(group, sources)
+            except (FileNotFoundError, RuntimeError, ValueError) as error:
+                runner.fail(f"Hodo group merge failed: {error}")
+            runner.info(f"Hodo group input: {merged} ({len(sources)} run(s))")
+    return calib_runlist.hodo_runlist_path(run)
 
 
 #_____________________________________________________________________________
@@ -131,6 +158,8 @@ def parse_args():
         choices=("hdprm", "t0", "hdphc", "hdphc-adopt"),
         help="run a single stage (for fine-grained dispatch step_gate)",
     )
+    p.add_argument("--group-config", type=Path, default=None,
+                   help="caliblist YAML with HODO_GROUP; run must be its representative")
     p.add_argument(
         "--hdphc-round", type=int, default=None,
         help="with --only hdphc: 1-based round index (required)",
@@ -150,16 +179,15 @@ def ensure_window_or_exit(a):
     if a.dry_run:
         runner.step("iterate_hodo_chain dry-run (window unset)")
         if not a.skip_window_bootstrap:
-            calib_runlist.run_create_runlist(
-                "--hodo", a.run, "0", dry_run=True,
+            stage_prepare_and_decode(
+                a.run, a.kaon, "0", local=a.local, dry_run=True, group=a.group,
             )
-            print("[dry-run] myrun decode (suffix 0)")
         calib_runlist.announce_tdc_window(a.run)
         print("[dry-run] would stop with EXIT_CHECK until windows are set")
         sys.exit(runner.EXIT_OK)
     if not a.skip_window_bootstrap:
         stage_prepare_and_decode(
-            a.run, a.kaon, "0", local=a.local, dry_run=False,
+            a.run, a.kaon, "0", local=a.local, dry_run=False, group=a.group,
         )
     calib_runlist.announce_tdc_window(a.run)
     sys.exit(runner.EXIT_CHECK)
@@ -167,22 +195,32 @@ def ensure_window_or_exit(a):
 
 #_____________________________________________________________________________
 def run_hdprm_stage(a):
-    stage_prepare_and_decode(a.run, a.kaon, "hdprm", local=a.local, dry_run=False)
+    global ACTIVE_STAGE
+    ACTIVE_STAGE = "hdprm"
+    stage_prepare_and_decode(a.run, a.kaon, "hdprm", local=a.local, dry_run=False, group=a.group)
     run_hodo_ok(
-        a.run, hodo_cmd(a.run, "hdprm", a.kaon, a.ftof, a.force), "hdprm",
+        a.run, hodo_cmd(a.run, "hdprm", a.kaon, a.ftof, a.force,
+                 input_root=group_input_path(a) if a.group else None,
+                 group_name=a.group["name"] if a.group else None), "hdprm",
     )
 
 
 #_____________________________________________________________________________
 def run_t0_stage(a):
-    stage_prepare_and_decode(a.run, a.kaon, "t0", local=a.local, dry_run=False)
+    global ACTIVE_STAGE
+    ACTIVE_STAGE = "t0"
+    stage_prepare_and_decode(a.run, a.kaon, "t0", local=a.local, dry_run=False, group=a.group)
     run_hodo_ok(
-        a.run, hodo_cmd(a.run, "t0", a.kaon, a.ftof, a.force), "t0",
+        a.run, hodo_cmd(a.run, "t0", a.kaon, a.ftof, a.force,
+                 input_root=group_input_path(a) if a.group else None,
+                 group_name=a.group["name"] if a.group else None), "t0",
     )
 
 
 #_____________________________________________________________________________
 def run_hdphc_one_round(a, round_i, *, clear_journal):
+    global ACTIVE_STAGE
+    ACTIVE_STAGE = f"hdphc_round_{round_i}"
     suffix = "K" if a.kaon else "Pi"
     if clear_journal:
         import os
@@ -220,10 +258,10 @@ def run_hdphc_one_round(a, round_i, *, clear_journal):
         return runner.EXIT_SKIP
     started = time.monotonic()
     runlist = stage_prepare_and_decode(
-        a.run, a.kaon, "hdphc", local=a.local, dry_run=False,
+        a.run, a.kaon, "hdphc", local=a.local, dry_run=False, group=a.group,
     )
     prepared = time.monotonic()
-    hodo_path = hodo_btof_monitor.hodo_root(a.run)
+    hodo_path = group_input_path(a)
     input_integrity = None
     scoring_options = {}
     if prior:
@@ -282,11 +320,16 @@ def run_hdphc_one_round(a, round_i, *, clear_journal):
         hodo_cmd(
             a.run, "hdphc", a.kaon, a.ftof, a.force, skip_qa=True,
             hdphc_round=round_i, hdphc_rounds=getattr(a, "hdphc_iter", 10),
+            input_root=hodo_path if a.group else None,
+            group_name=a.group["name"] if a.group else None,
         ),
         f"hdphc[{round_i}]",
     )
     fitted = time.monotonic()
-    decode_run.run_decode(runlist, local=a.local)
+    if a.group:
+        stage_prepare_and_decode(a.run, a.kaon, "hdphc", local=a.local, dry_run=False, group=a.group)
+    else:
+        decode_run.run_decode(runlist, local=a.local)
     decoded = time.monotonic()
     score = hodo_btof_monitor.score_btof(
         a.run, particle_suffix=suffix, ftof=a.ftof, root_path=hodo_path, **scoring_options,
@@ -332,6 +375,8 @@ def run_hdphc_one_round(a, round_i, *, clear_journal):
 
 #_____________________________________________________________________________
 def run_hdphc_adopt_stage(a):
+    global ACTIVE_STAGE
+    ACTIVE_STAGE = "hdphc_adopt"
     suffix = "K" if a.kaon else "Pi"
     journal = hodo_hdphc_rounds.load_journal(a.run)
     if journal:
@@ -349,7 +394,9 @@ def run_hdphc_adopt_stage(a):
             run_hodo_ok(
                 a.run, hodo_cmd(a.run, "hdphc", a.kaon, a.ftof, a.force, qa_only=True,
                                hdphc_round=max(int(entry["round"]) for entry in journal),
-                               hdphc_rounds=max(int(entry["round"]) for entry in journal)),
+                               hdphc_rounds=max(int(entry["round"]) for entry in journal),
+                               input_root=group_input_path(a) if a.group else None,
+                               group_name=a.group["name"] if a.group else None),
                 "hdphc[qa-only no comparable candidate]",
             )
             sys.exit(runner.EXIT_CHECK)
@@ -361,9 +408,9 @@ def run_hdphc_adopt_stage(a):
                 else f"adopting hdphc round {chosen}")
     hodo_hdphc_rounds.restore_round(a.run, chosen, suffix)
     runlist = stage_prepare_and_decode(
-        a.run, a.kaon, "hdphc", local=a.local, dry_run=False,
+        a.run, a.kaon, "hdphc", local=a.local, dry_run=False, group=a.group,
     )
-    hodo_path = hodo_btof_monitor.hodo_root(a.run)
+    hodo_path = group_input_path(a)
     expected = next(entry for entry in journal if int(entry["round"]) == chosen)
     context = expected.get("scoring_context") or {}
     scoring_options = {"scoring_version": context.get("version", 1)}
@@ -389,6 +436,8 @@ def run_hdphc_adopt_stage(a):
             a.run, "hdphc", a.kaon, a.ftof, a.force,
             qa_only=True, adopted_round=chosen,
             hdphc_rounds=max(int(entry["round"]) for entry in journal) or None,
+            input_root=hodo_path if a.group else None,
+            group_name=a.group["name"] if a.group else None,
         ),
         f"hdphc[qa-only adopt={chosen}]",
     )
@@ -403,7 +452,31 @@ def run_hdphc_adopt_stage(a):
 
 #_____________________________________________________________________________
 def main():
+    global ACTIVE_GROUP, ACTIVE_STAGE
     a = parse_args()
+    a.group = None
+    if a.group_config is not None:
+        try:
+            a.group = hodo_group.load_group(a.group_config)
+        except (OSError, ValueError, TypeError) as error:
+            runner.fail(f"invalid HODO_GROUP: {error}")
+        if a.group is None:
+            runner.fail(f"no HODO_GROUP in {a.group_config}")
+        if a.run != a.group["representative_run"]:
+            runner.fail("group mode requires the HODO_GROUP representative run")
+        a.kaon = a.group["calib_particle"] == "kaon"
+        a.hdphc_iter = a.group["hdphc_iter"]
+        import os
+        os.environ["E72_HODO_GROUP_NAME"] = a.group["name"]
+        if not a.dry_run:
+            ACTIVE_GROUP = a.group
+            ACTIVE_STAGE = "starting"
+            hodo_group.save_status(a.group["name"], {
+                "name": a.group["name"], "runs": a.group["runs"],
+                "representative_run": a.group["representative_run"],
+                "calib_particle": a.group["calib_particle"], "status": "running",
+                "stage": ACTIVE_STAGE, "config_path": a.group["config_path"],
+            })
     if a.hdphc_patience < 1:
         runner.fail("--hdphc-patience must be >= 1")
     if a.hdphc_iter < 1 and not a.skip_hdphc and a.only is None:
@@ -465,21 +538,24 @@ def main():
 
     if a.dry_run:
         runner.step("iterate_hodo_chain dry-run")
-        stage_prepare_and_decode(a.run, a.kaon, "hdprm", local=a.local, dry_run=True)
-        print(f"[dry-run] {hodo_cmd(a.run, 'hdprm', a.kaon, a.ftof, a.force)}")
+        stage_prepare_and_decode(a.run, a.kaon, "hdprm", local=a.local, dry_run=True, group=a.group)
+        print(f"[dry-run] {hodo_cmd(a.run, 'hdprm', a.kaon, a.ftof, a.force, input_root=group_input_path(a) if a.group else None, group_name=a.group['name'] if a.group else None)}")
         if not a.skip_t0:
-            stage_prepare_and_decode(a.run, a.kaon, "t0", local=a.local, dry_run=True)
-            print(f"[dry-run] {hodo_cmd(a.run, 't0', a.kaon, a.ftof, a.force)}")
+            stage_prepare_and_decode(a.run, a.kaon, "t0", local=a.local, dry_run=True, group=a.group)
+            print(f"[dry-run] {hodo_cmd(a.run, 't0', a.kaon, a.ftof, a.force, input_root=group_input_path(a) if a.group else None, group_name=a.group['name'] if a.group else None)}")
         if n_hdphc:
             stage_prepare_and_decode(
-                a.run, a.kaon, "hdphc", local=a.local, dry_run=True,
+                a.run, a.kaon, "hdphc", local=a.local, dry_run=True, group=a.group,
             )
             for i in range(1, n_hdphc + 1):
                 print(
                     f"[dry-run] ({i}/{n_hdphc}) "
-                    f"{hodo_cmd(a.run, 'hdphc', a.kaon, a.ftof, a.force, skip_qa=True)}"
+                    f"{hodo_cmd(a.run, 'hdphc', a.kaon, a.ftof, a.force, skip_qa=True, input_root=group_input_path(a) if a.group else None, group_name=a.group['name'] if a.group else None)}"
                 )
-                print("[dry-run] myrun decode + score_btof + snapshot")
+                if a.group:
+                    print("[dry-run] decode all HODO_GROUP runs with shared params, hadd, score merged ROOT, snapshot")
+                else:
+                    print("[dry-run] myrun decode + score_btof + snapshot")
             if not a.skip_hdphc_adopt:
                 print(
                     f"[dry-run] adopt {a.adopt} → restore HDPHC + decode + "
@@ -507,5 +583,30 @@ def main():
     sys.exit(runner.EXIT_OK)
 
 
+def finalize_group_status(exit_code, error=None):
+    if not ACTIVE_GROUP:
+        return
+    if error is not None:
+        status = "failed"
+    elif exit_code == runner.EXIT_CHECK:
+        status = "held"
+    elif exit_code in (runner.EXIT_OK, runner.EXIT_SKIP):
+        status = "running" if ACTIVE_STAGE != "hdphc_adopt" and ACTIVE_STAGE != "starting" else "done"
+    else:
+        status = "failed"
+    payload = {"status": status, "stage": ACTIVE_STAGE, "exit_code": int(exit_code)}
+    if error is not None:
+        payload["error"] = str(error)
+    hodo_group.save_status(ACTIVE_GROUP["name"], payload)
+
+
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else runner.EXIT_FAIL
+        finalize_group_status(code)
+        raise
+    except Exception as exc:
+        finalize_group_status(runner.EXIT_FAIL, error=exc)
+        raise

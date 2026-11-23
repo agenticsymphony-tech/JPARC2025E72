@@ -124,6 +124,16 @@ class CalibRunlistTests(unittest.TestCase):
         self.assertEqual(lines[0], "False")
         self.assertIn("missing", lines[1].lower())
 
+    def test_run_create_runlist_dry_run_keeps_dry_run_flag(self):
+        result = self.py(
+            "from common.lib import calib_runlist as cr\n"
+            "cmd = cr.run_create_runlist('--hodo', 2602, 'Pi_hdprm', ref=2601, dry_run=True)\n"
+            "print(cmd)\n"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('--dry-run', result.stdout)
+        self.assertIn('--ref 2601', result.stdout)
+
     def test_create_runlist_cmd_order(self):
         result = self.py(
             "from common.lib import calib_runlist as cr\n"
@@ -131,6 +141,8 @@ class CalibRunlistTests(unittest.TestCase):
             "print(cmd)\n"
             "cmd_d5 = cr.create_runlist_cmd('--d5', 2580, 'K', mom=0.735)\n"
             "print(cmd_d5)\n"
+            "cmd_group = cr.create_runlist_cmd('--hodo', 2602, 'Pi_hdprm', ref=2601)\n"
+            "print(cmd_group)\n"
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = result.stdout.strip().splitlines()
@@ -140,6 +152,10 @@ class CalibRunlistTests(unittest.TestCase):
         self.assertLess(cmd.index("2977"), cmd.index("Pi_hdprm"))
         self.assertIn("--mom", lines[1])
         self.assertIn("0.735", lines[1])
+        self.assertIn("--hodo", lines[2])
+        self.assertIn("2602", lines[2])
+        self.assertIn("Pi_hdprm", lines[2])
+        self.assertIn("--ref 2601", lines[2])
 
 
 if __name__ == "__main__":

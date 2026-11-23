@@ -61,6 +61,61 @@ class CalibListTests(unittest.TestCase):
         self.assertTrue(opts1["bcout"])
         self.assertTrue(opts1["local"])
 
+    def test_hodo_group_list_routes_hodo_once_and_keeps_per_run_dc(self):
+        import json
+        from unittest.mock import patch
+        import calib
+
+        path = Path(self.tmp.name) / "htof.yml"
+        path.write_text(
+            "DEFAULT:\n  calib_particle: pi\n  local: true\n"
+            "  bcout: false\n  bcin: false\n  d5: false\n  hodo: true\n"
+            "RUN:\n  2601: {bcout: true}\n  2602: {bcin: true}\n  2603: {}\n"
+            "HODO_GROUP:\n  runs: [2601, 2602, 2603]\n"
+            "  representative_run: 2601\n  calib_particle: pion\n",
+            encoding="utf-8",
+        )
+        launched = []
+
+        class Child:
+            pass
+
+        def capture_pool(entries, *, spawn, **_kwargs):
+            for run, opts in entries:
+                spawn(run, opts)
+            return 0, [(run, 0) for run, _opts in entries]
+
+        def capture_popen(argv, **_kwargs):
+            launched.append((int(argv[argv.index(str(calib.CALIB_SCRIPT)) + 1]),
+                             json.loads(argv[argv.index("--list-entry") + 1])))
+            return Child()
+
+        with patch.object(calib.subprocess, "Popen", side_effect=capture_popen), \
+             patch.object(calib.calib_list, "run_caliblist_pool", side_effect=capture_pool):
+            with self.assertRaises(SystemExit) as raised:
+                calib.do_list(path, cli_local=True)
+        self.assertEqual(raised.exception.code, 0)
+        entries = {run: opts for run, opts in launched}
+        self.assertEqual(set(entries), {2601, 2602})
+        self.assertEqual(entries[2601]["hodo_group_config"], str(path.resolve()))
+        self.assertTrue(entries[2601]["hodo"])
+        self.assertTrue(entries[2601]["bcout"])
+        self.assertFalse(entries[2602]["hodo"])
+        self.assertTrue(entries[2602]["bcin"])
+
+    def test_group_config_expands_to_every_hodo_fine_step(self):
+        steps = self.cs.expand_coarse_steps(
+            [{"hodo": {"group_config": "/tmp/htof.yml"}}],
+            auto=False, hdphc_iter=2,
+        )
+        self.assertEqual(len(steps), 5)
+        self.assertEqual(steps[0], {"hodo_hdprm": {"group_config": "/tmp/htof.yml"}})
+        self.assertEqual(steps[1], {"hodo_t0": {"group_config": "/tmp/htof.yml"}})
+        hdphc_steps = [step["hodo_hdphc"] for step in steps[2:4]]
+        self.assertEqual([row["hdphc_round"] for row in hdphc_steps], [1, 2])
+        self.assertTrue(all(row["group_config"] == "/tmp/htof.yml" for row in hdphc_steps))
+        self.assertEqual(steps[4], {"hodo_hdphc_adopt": {"adopt": "auto", "group_config": "/tmp/htof.yml"}})
+
     def test_pool_local_cap(self):
         alive = set()
         local_of = {}

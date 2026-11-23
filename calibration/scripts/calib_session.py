@@ -144,6 +144,8 @@ def expand_coarse_steps(
         if name == "hodo":
             ftof = bool(opts.get("ftof"))
             hodo_opts = {"ftof": True} if ftof else {}
+            if opts.get("group_config"):
+                hodo_opts["group_config"] = str(opts["group_config"])
             out.append({"hodo_hdprm": dict(hodo_opts)} if hodo_opts else "hodo_hdprm")
             if not opts.get("skip_t0"):
                 out.append({"hodo_t0": dict(hodo_opts)} if hodo_opts else "hodo_t0")

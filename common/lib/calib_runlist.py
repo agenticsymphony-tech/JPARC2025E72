@@ -193,22 +193,24 @@ def announce_tdc_window(run, *, after_init=False):
 
 
 #_____________________________________________________________________________
-def create_runlist_cmd(mode_flag, run, suffix, *, mom=None, dry_run=False):
+def create_runlist_cmd(mode_flag, run, suffix, *, mom=None, ref=None, dry_run=False):
     """Build shell command for create_runlist.py."""
     parts = ["python3", str(CREATE_RUNLIST), mode_flag, str(run), str(suffix)]
     if mom is not None:
         parts += ["--mom", str(mom)]
+    if ref is not None:
+        parts += ["--ref", str(int(ref))]
     if dry_run:
         parts.append("--dry-run")
     return " ".join(parts)
 
 
 #_____________________________________________________________________________
-def run_create_runlist(mode_flag, run, suffix, *, mom=None, dry_run=False):
+def run_create_runlist(mode_flag, run, suffix, *, mom=None, ref=None, dry_run=False):
     """Run create_runlist; fail on non-zero. Returns the command string."""
     if not CREATE_RUNLIST.is_file():
         runner.fail(f"create_runlist not found: {CREATE_RUNLIST}")
-    cmd = create_runlist_cmd(mode_flag, run, suffix, mom=mom, dry_run=False)
+    cmd = create_runlist_cmd(mode_flag, run, suffix, mom=mom, ref=ref, dry_run=dry_run)
     if dry_run:
         print(f"[dry-run] {cmd}")
         return cmd

@@ -43,6 +43,7 @@ from common.lib import (  # noqa: E402
     calib_list,
     calib_runlist,
     decode_run,
+    hodo_group,
     hodo_btof_monitor,
     runner,
     slack_bot_ensure,
@@ -570,6 +571,12 @@ def run_one_from_opts(run, opts, *, cli_local=False):
         bcin=opts.get("bcin", False),
         d5=opts.get("d5", False),
     )
+    group_config = opts.get("hodo_group_config")
+    if group_config:
+        steps = [
+            {"hodo": {"group_config": str(group_config)}} if step == "hodo" else step
+            for step in steps
+        ]
     announce_chain(run, calib_particle, steps)
     a = SimpleNamespace(
         run=run,
@@ -591,11 +598,47 @@ def run_one_from_opts(run, opts, *, cli_local=False):
 
 #_____________________________________________________________________________
 def do_list(path, *, cli_local=False, cli_dry=False, cli_force=False):
-    """Run caliblist entries in parallel (local capped, bsub uncapped)."""
+    """Run caliblist entries in parallel; HODO_GROUP shares only the Hodo lane."""
     entries = calib_list.load_caliblist(path)
+    try:
+        group = hodo_group.load_group(path)
+    except (OSError, ValueError, TypeError) as error:
+        runner.fail(f"invalid HODO_GROUP in {path}: {error}")
+    if group is not None:
+        by_run = dict(entries)
+        missing = sorted(set(group["runs"]) - set(by_run))
+        if missing:
+            runner.fail(f"HODO_GROUP runs missing from RUN: {missing}")
+        expected_particle = "kaon" if group["calib_particle"] == "kaon" else "pion"
+        by_run[group["representative_run"]]["hdphc_iter"] = group["hdphc_iter"]
+        for run in group["runs"]:
+            opts = by_run[run]
+            if not opts.get("hodo"):
+                runner.fail(f"HODO_GROUP run{run:05d} must have hodo: true")
+            if cs.normalize_calib_particle(opts["calib_particle"]) != expected_particle:
+                runner.fail(f"HODO_GROUP particle disagrees with RUN.{run} calib_particle")
+        member_modes = {
+            (bool(opts.get("local") or cli_local), bool(opts.get("force") or cli_force),
+             bool(opts.get("auto")), bool(opts.get("dry_run") or cli_dry))
+            for run, opts in entries if run in set(group["runs"])
+        }
+        if len(member_modes) != 1:
+            runner.fail("HODO_GROUP members must use the same local/force/auto/dry_run options")
+        for run in group["runs"]:
+            opts = by_run[run]
+            opts["hodo_group_config"] = str(Path(path).expanduser().resolve()) if run == group["representative_run"] else None
+            if run != group["representative_run"]:
+                opts["hodo"] = False
+        entries = [
+            (run, opts) for run, opts in entries
+            if run not in set(group["runs"])
+            or run == group["representative_run"]
+            or opts.get("bcout") or opts.get("bcin") or opts.get("d5")
+        ]
     runner.info(
-        f"caliblist {path}: {len(entries)} run(s); "
-        f"parallel local_max={calib_list.MAX_PARALLEL_LOCAL} bsub=unlimited"
+        f"caliblist {path}: {len(entries)} run task(s)"
+        + (f", Hodo group {group['name']} ({len(group['runs'])} runs, representative {group['representative_run']})" if group else "")
+        + f"; parallel local_max={calib_list.MAX_PARALLEL_LOCAL} bsub=unlimited"
     )
 
     def spawn(run, opts):

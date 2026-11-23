@@ -73,11 +73,12 @@ DC_CHAMBER_FINE = frozenset({
 STEP_OPTS = {
     "hodo": frozenset({
         "skip_t0", "skip_hdphc", "ftof", "allow_skip", "hdphc_iter", "hdphc_patience", "adopt",
+        "group_config",
     }),
-    "hodo_hdprm": frozenset({"ftof", "allow_skip"}),
-    "hodo_t0": frozenset({"ftof", "allow_skip"}),
-    "hodo_hdphc": frozenset({"ftof", "allow_skip", "hdphc_round", "hdphc_patience"}),
-    "hodo_hdphc_adopt": frozenset({"ftof", "allow_skip", "adopt"}),
+    "hodo_hdprm": frozenset({"ftof", "allow_skip", "group_config"}),
+    "hodo_t0": frozenset({"ftof", "allow_skip", "group_config"}),
+    "hodo_hdphc": frozenset({"ftof", "allow_skip", "hdphc_round", "hdphc_patience", "group_config"}),
+    "hodo_hdphc_adopt": frozenset({"ftof", "allow_skip", "adopt", "group_config"}),
     "dc_resi": frozenset({"bcin", "allow_skip"}),
     "dc_chamber": frozenset({
         "bcin", "allow_skip", "skip_t0", "skip_drift", "skip_resi", "skip_reso",
@@ -502,11 +503,13 @@ def step_cmd(name, opts, cfg, dry_run):
     elif name == "hodo" or name in HODO_FINE:
         if name in HODO_ONLY:
             parts += ["--only", HODO_ONLY[name]]
-            if name == "hodo_hdphc":
-                parts += ["--hdphc-round", str(opts["hdphc_round"])]
-            if name == "hodo_hdphc_adopt" and "adopt" in opts:
-                parts += ["--adopt", str(opts["adopt"])]
-        else:
+        if opts.get("group_config"):
+            parts += ["--group-config", str(opts["group_config"])]
+        if name == "hodo_hdphc":
+            parts += ["--hdphc-round", str(opts["hdphc_round"])]
+        if name == "hodo_hdphc_adopt" and "adopt" in opts:
+            parts += ["--adopt", str(opts["adopt"])]
+        if not opts.get("group_config"):
             if opts.get("skip_t0"):
                 parts.append("--skip-t0")
             if opts.get("skip_hdphc"):

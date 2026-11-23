@@ -13,6 +13,7 @@ first run. For htof, --force also allows a TPCHelixHTOF older than that run's Ho
 Exit code: worst over runs (and htofprm/htofphc); 0 OK, 4 skip/debug, 3 check, 2 not converged, 1 fail.
 """
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -58,7 +59,7 @@ def _notify_phc_ask_after_pdf(run, manifest=None):
 
 
 #_____________________________________________________________________________
-def after_qa_merge(run, mode, args, rc, session=None):
+def after_qa_merge(run, mode, args, rc, session=None, root_path=None):
     """Merge detector QA PDFs; incomplete book raises the run to EXIT_CHECK.
 
     hdphc always merges/posts the full book (CBtof0 + det PHC), including under
@@ -78,10 +79,13 @@ def after_qa_merge(run, mode, args, rc, session=None):
     suffix = "K" if args.kaon else "Pi"
     if session is not None and hodo_selection.selection(run, suffix):
         session["meta"].update(hodo_selection.metadata(run, suffix))
-        cover = hodo_selection.cover_pdf(run, suffix, mode, hodo_btof_monitor.hodo_root(run))
+        cover = hodo_selection.cover_pdf(
+            run, suffix, mode, root_path or hodo_btof_monitor.hodo_root(run),
+        )
         session["meta"].setdefault("extra_qa_paths", []).insert(0, str(cover))
     ok, message, out = hodo_qa_pdf.merge(
         run, mode, kaon=args.kaon, ftof=args.ftof, dry_run=False, session=session,
+        root_path=root_path,
     )
     if ok:
         runner.info(message)
@@ -194,6 +198,8 @@ def fit_and_update(run, suffix, args, mode, bin_suffix):
         "ftof": bool(args.ftof),
         "qa_kind": "post_adopt" if qa_only else "fit",
     }
+    if getattr(args, "group_name", None):
+        meta["hodo_group"] = args.group_name
     meta.update(hodo_selection.metadata(run, suffix))
     if mode == "hdphc":
         meta.update(phc_round_metadata(run, args))
@@ -258,7 +264,7 @@ def fit_and_update(run, suffix, args, mode, bin_suffix):
             session["meta"]["extra_qa_paths"] = [str(shared_pdf)]
             session["expected"].append(str(shared_pdf))
             session["before"][shared_pdf.name] = shared_pdf_before
-    return after_qa_merge(run, mode, args, rc, session=session)
+    return after_qa_merge(run, mode, args, rc, session=session, root_path=root)
 
 
 #_____________________________________________________________________________
@@ -293,6 +299,7 @@ def do_t0(run, suffix, args):
             "mode": "t0",
             "particle": "kaon" if args.kaon else "pion",
             "ftof": False,
+            **({"hodo_group": args.group_name} if getattr(args, "group_name", None) else {}),
         },
     )
     qa_session.attach_params(
@@ -304,7 +311,7 @@ def do_t0(run, suffix, args):
     overrides = fit_overrides.write_flat_t0_fit(run)
     runner.sh(f"{exe} {root} {suffix}", env={**hodo_selection.environment(run, suffix), "E72_T0_FIT_OVERRIDE": str(overrides)})
     rc = runner.update_param(run, suffix, "t0", debug=args.debug)
-    return after_qa_merge(run, "t0", args, rc, session=session)
+    return after_qa_merge(run, "t0", args, rc, session=session, root_path=root)
 
 
 #_____________________________________________________________________________
@@ -361,6 +368,10 @@ def main():
                         help="hdphc: planned round count for QA captions")
     parser.add_argument("--adopted-round", type=int, default=None,
                         help="with --qa-only: hdphc round; 0 means retain initial correction")
+    parser.add_argument("--input-root", type=Path, default=None,
+                        help="use a merged Hodo ROOT for a group fit (single representative run only)")
+    parser.add_argument("--group-name", default=None,
+                        help="HODO_GROUP name associated with --input-root")
     args = parser.parse_args()
     for name in ("hdphc_round", "hdphc_rounds"):
         value = getattr(args, name)
@@ -374,6 +385,14 @@ def main():
         runner.fail("--adopted-round must be >= 0")
     if args.adopted_round is not None and not args.qa_only:
         runner.fail("--adopted-round requires --qa-only")
+    if args.input_root is not None:
+        if args.mode == "htof" or len(args.runs) != 1 or not args.group_name:
+            runner.fail("--input-root requires one representative run, --group-name, and a non-htof mode")
+        if not args.input_root.is_file():
+            runner.fail(f"group input ROOT not found: {args.input_root}")
+        os.environ["E72_HODO_GROUP_INPUT_ROOT"] = str(args.input_root.resolve())
+    elif args.group_name:
+        runner.fail("--group-name requires --input-root")
     suffix = runner.suffix_of(args)
     runner.info(f"mode {args.mode}, suffix {suffix}" + (", FTOF set" if args.ftof else "")
                 + (", --debug (no param written)" if args.debug else "")

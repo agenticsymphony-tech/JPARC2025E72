@@ -28,6 +28,7 @@ class HodoChainRunlistTests(unittest.TestCase):
             f"DATA_DIR = Path({str(self.root / 'data')!r})\n"
             f"ANALYZER_DIR = Path({str(self.root / 'analyzer')!r})\n"
             f"PARAM_DIR = Path({str(self.root / 'param')!r})\n"
+            f"SCRATCH_DIR = Path({str(self.root / 'scratch')!r})\n"
             "SUB_DIR = 'e72'\n"
         )
         (lib / "input_check.py").write_text(
@@ -52,6 +53,12 @@ class HodoChainRunlistTests(unittest.TestCase):
             "    return {}\n"
         )
         (lib / "hodo_hdphc_rounds.py").write_text("DEFAULT_MAX_ROUNDS = 10\nDEFAULT_PATIENCE = 3\n")
+        (lib / "hodo_group.py").write_text(
+            "def load_group(path): return None\n"
+            "def input_path(name, run): return None\n"
+            "def merge_inputs(group, inputs): return None\n"
+            "def save_status(name, status): return True\n"
+        )
         (lib / "hodo_qa_pdf.py").write_text("pass\n")
         (lib / "beam_run_condition.py").write_text(
             "from pathlib import Path\n"

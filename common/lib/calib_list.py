@@ -179,6 +179,8 @@ def normalize_run_opts(raw: dict[str, Any]) -> dict[str, Any]:
         "hdphc_iter": hdphc_iter,
         "write_table": _as_bool(opts.get("write_table"), default=False),
     }
+    if opts.get("hodo_group_config") is not None:
+        out["hodo_group_config"] = str(opts["hodo_group_config"])
     if opts.get("momentum") is not None:
         out["momentum"] = float(opts["momentum"])
     if opts.get("beam_particle") is not None:

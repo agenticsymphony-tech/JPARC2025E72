@@ -17,6 +17,7 @@ exit codes (lib/runner.py): 0 calib OK (converged or non-iterative write), 1 fai
 3 settled / check, 4 skip (no results).
 """
 import math
+import os
 import re
 import sys
 from pathlib import Path
@@ -88,7 +89,8 @@ def fit_output(run, det, kind, suffix):
 
 
 def decode(run, tag):
-    return config.DATA_DIR / f"run{run:05d}_{tag}.root"
+    group_input = os.environ.get("E72_HODO_GROUP_INPUT_ROOT") if tag == "Hodo" else None
+    return Path(group_input) if group_input else config.DATA_DIR / f"run{run:05d}_{tag}.root"
 
 
 def fresh_outputs(run, items, inputs, required=False):

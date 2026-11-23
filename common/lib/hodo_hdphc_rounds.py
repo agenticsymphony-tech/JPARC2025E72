@@ -20,6 +20,10 @@ DEFAULT_PATIENCE = 3
 
 #_____________________________________________________________________________
 def rounds_dir(run: int) -> Path:
+    group_name = os.environ.get("E72_HODO_GROUP_NAME")
+    if group_name:
+        from . import hodo_group
+        return hodo_group.group_dir(group_name) / "hdphc_rounds"
     return Path(config.OUTPUT_DIR) / "calib" / f"run{int(run):05d}" / "hdphc_rounds"
 
 

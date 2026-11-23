@@ -484,6 +484,15 @@ class DispatchTests(unittest.TestCase):
         self.assertIsNone(state["hold"]["decision"])
         self.assertIn("no approval wait", result.stdout)
 
+    def test_group_hodo_round_keeps_round_option(self):
+        self.write_cfg(
+            "  - hodo_hdphc: {group_config: /tmp/group.yml, hdphc_round: 2, allow_skip: true}\n"
+        )
+        result = self.dispatch("start", dry=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("--group-config /tmp/group.yml", result.stdout)
+        self.assertIn("--hdphc-round 2", result.stdout)
+
     def test_dry_run_has_no_state(self):
         result = self.run_chain('raise SystemExit(1)\n', dry=True)
         self.assertEqual(result.returncode, 0, result.stderr)

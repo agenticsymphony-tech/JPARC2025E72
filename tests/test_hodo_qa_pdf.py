@@ -82,6 +82,18 @@ class HodoQaPdfTests(unittest.TestCase):
         self.assertTrue((img / "run00001_BHT_HDPRM_Pi.pdf").is_file())
         self.assertTrue((img / "run00001_BH2_HDPRM_Pi.pdf").is_file())
 
+    def test_hdphc_btof0_uses_group_input_root(self):
+        result = self.py(
+            "import sys, types\n"
+            "fake = types.ModuleType('common.lib.hodo_btof_qa')\n"
+            "fake.ensure_btof0_pdf = lambda run, **kw: (True, str(kw.get('root_path')), None)\n"
+            "sys.modules['common.lib.hodo_btof_qa'] = fake\n"
+            "from common.lib import hodo_qa_pdf as m\n"
+            "print(m.prepend_btof0_source(2601, [], root_path='/scratch/merged.root')[1])\n"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("/scratch/merged.root", result.stdout)
+
     def test_ftof_detector_set(self):
         img = self.out / "img/run00002"
         _make_pdf(img / "run00002_BHT_HDPRM_Pi.pdf", 1)

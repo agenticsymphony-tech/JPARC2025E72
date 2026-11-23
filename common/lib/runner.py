@@ -120,8 +120,9 @@ def checked_root(path, suffix, force, *, keys=None):
 
 
 def input_root(run, tag, suffix, force):
-    """DATA_DIR/runXXXXX_<tag>.root (the link create_runlist.py makes), checked."""
-    path = config.DATA_DIR / f"run{run:05d}_{tag}.root"
+    """Resolve and validate the decode ROOT for this calibration stage."""
+    group_input = os.environ.get("E72_HODO_GROUP_INPUT_ROOT") if tag == "Hodo" else None
+    path = Path(group_input) if group_input else config.DATA_DIR / f"run{run:05d}_{tag}.root"
     if not path.exists():
         fail(f"{path} not found (create_runlist.py for {tag}, then decode)")
     return checked_root(path, suffix, force)

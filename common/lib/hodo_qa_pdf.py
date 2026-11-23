@@ -69,12 +69,12 @@ def pdf_page_count(path):
 
 
 #_____________________________________________________________________________
-def prepend_btof0_source(run, sources, *, kaon=False, force=False):
+def prepend_btof0_source(run, sources, *, kaon=False, force=False, root_path=None):
     """Put CBtof0 QA PDF first for hdphc books. Returns (sources, note)."""
     from . import hodo_btof_qa
 
     ok, msg, path = hodo_btof_qa.ensure_btof0_pdf(
-        run, kaon=kaon, force=force,
+        run, kaon=kaon, force=force, root_path=root_path,
     )
     if ok and path is not None and path.is_file():
         return [path] + list(sources), msg
@@ -82,7 +82,7 @@ def prepend_btof0_source(run, sources, *, kaon=False, force=False):
 
 
 #_____________________________________________________________________________
-def merge(run, mode, kaon=False, ftof=False, dry_run=False, session=None):
+def merge(run, mode, kaon=False, ftof=False, dry_run=False, session=None, root_path=None):
     """Merge stage PDFs. Returns (ok: bool, message: str, out_path: Path|None).
 
     When session is set (auto path from run_hodo), require sources to differ from
@@ -113,7 +113,7 @@ def merge(run, mode, kaon=False, ftof=False, dry_run=False, session=None):
         sources = [Path(p) for p in (session.get("meta") or {}).get("extra_qa_paths", [])] + sources
     if mode == "hdphc":
         sources, btof_note = prepend_btof0_source(
-            run, sources, kaon=kaon, force=True,
+            run, sources, kaon=kaon, force=True, root_path=root_path,
         )
 
     page_counts = []

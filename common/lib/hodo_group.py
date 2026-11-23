@@ -1,7 +1,9 @@
 """Configuration and local state for grouped Hodoscope calibration."""
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -82,6 +84,40 @@ def group_dir(name: str) -> Path:
 #_____________________________________________________________________________
 def status_path(name: str) -> Path:
     return group_dir(name) / "status.json"
+
+
+#_____________________________________________________________________________
+def input_path(name: str, representative_run: int) -> Path:
+    """Merged Hodo ROOT for the group; large trees stay on the scratch filesystem."""
+    return (Path(config.SCRATCH_DIR) / "hodo_groups" / str(name)
+            / f"run{int(representative_run):05d}_Hodo.root")
+
+
+#_____________________________________________________________________________
+def merge_inputs(group: dict[str, Any], inputs: list[Path]) -> Path:
+    """Merge the member Hodo ROOT files atomically into the group's scratch area."""
+    if len(inputs) != len(group["runs"]):
+        raise ValueError("one Hodo input is required for every group member")
+    paths = [Path(path).resolve() for path in inputs]
+    missing = [path for path in paths if not path.is_file() or path.stat().st_size == 0]
+    if missing:
+        raise FileNotFoundError("missing or empty Hodo inputs: " + ", ".join(map(str, missing)))
+    output = input_path(group["name"], group["representative_run"])
+    output.parent.mkdir(parents=True, exist_ok=True)
+    partial = output.with_name(output.name + f".{os.getpid()}.partial")
+    try:
+        result = subprocess.run(
+            ["hadd", "-f", str(partial), *map(str, paths)],
+            capture_output=True, text=True, check=False,
+        )
+        if result.returncode != 0 or not partial.is_file() or partial.stat().st_size == 0:
+            message = (result.stderr or result.stdout or "hadd produced no output").strip()
+            raise RuntimeError(f"Hodo group merge failed (rc={result.returncode}): {message[-500:]}")
+        os.replace(partial, output)
+    finally:
+        if partial.exists():
+            partial.unlink()
+    return output
 
 
 #_____________________________________________________________________________
