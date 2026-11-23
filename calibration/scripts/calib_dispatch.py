@@ -1068,7 +1068,44 @@ def do_status(cfg):
 
 
 #_____________________________________________________________________________
-def do_stop(cfg):
+def do_stop(cfg, *, lane=None):
+    lane = str(lane or "").strip()
+    if lane:
+        if lane not in calib_lanes.LANE_ORDER:
+            runner.fail(f"run{cfg['run']:05d}: unknown lane {lane!r}")
+        path = state_path(cfg["run"], lane=lane)
+        with locked_path(path):
+            st = read_state(cfg["run"], lane=lane)
+            if st is None:
+                runner.fail(f"run{cfg['run']:05d}: lane [{lane}] not started")
+            if st.get("status") != "running":
+                runner.warn(
+                    f"run{cfg['run']:05d}: lane [{lane}] is {st.get('status')!r}; "
+                    "no stop request was needed"
+                )
+                sys.exit(runner.EXIT_OK)
+            st["stop_requested"] = True
+            st["updated_at"] = utc_now()
+            write_state(cfg["run"], st, lane=lane)
+        previous_lane = os.environ.get(calib_lanes.LANE_ENV)
+        os.environ[calib_lanes.LANE_ENV] = lane
+        try:
+            append_progress(
+                cfg["run"], "stop_requested", step=st.get("step"),
+                index=st.get("index"), rc=st.get("rc"),
+                status="running", stage="lane-specific stop request",
+            )
+        finally:
+            if previous_lane is None:
+                os.environ.pop(calib_lanes.LANE_ENV, None)
+            else:
+                os.environ[calib_lanes.LANE_ENV] = previous_lane
+        runner.info(
+            f"run{cfg['run']:05d}: stop requested for lane [{lane}] "
+            "(honored after current step)"
+        )
+        sys.exit(runner.EXIT_OK)
+
     st = read_state(cfg["run"], lane="")
     lane_paths = iter_lane_state_paths(cfg["run"])
     if st is None and not lane_paths:
@@ -1372,7 +1409,9 @@ def do_revoke(cfg, reason, expected_subject_sha=None):
 
 
 #_____________________________________________________________________________
-def do_rewind(cfg, lane, target_step, *, target_index=None):
+def do_rewind(
+    cfg, lane, target_step, *, target_index=None, confirmed_dead_pid=None,
+):
     """Archive and rewind one stopped lane to a named step."""
     run = int(cfg["run"])
     lane = str(lane or "").strip()
@@ -1386,10 +1425,26 @@ def do_rewind(cfg, lane, target_step, *, target_index=None):
     state = read_state(run, lane=lane)
     if state is None:
         runner.fail(f"run{run:05d}: lane [{lane}] has no state to rewind")
-    if state.get("status") != "stopped":
+    lane_was_stopped = state.get("status") == "stopped"
+    dead_pid = None
+    if state.get("status") == "running" and state.get("stop_requested") is True:
+        if confirmed_dead_pid is None or confirmed_dead_pid <= 1:
+            runner.fail(
+                f"run{run:05d}: lane [{lane}] is running with a stop request; "
+                "verify its worker has exited and pass --dead-pid <pid>"
+            )
+        try:
+            os.kill(confirmed_dead_pid, 0)
+        except ProcessLookupError:
+            dead_pid = confirmed_dead_pid
+        except PermissionError:
+            runner.fail(f"cannot verify worker PID {confirmed_dead_pid}: permission denied")
+        else:
+            runner.fail(f"worker PID {confirmed_dead_pid} is still alive")
+    elif not lane_was_stopped:
         runner.fail(
             f"run{run:05d}: lane [{lane}] status={state.get('status')!r}; "
-            "rewind requires status=stopped"
+            "rewind requires a stopped lane or a confirmed exited worker"
         )
     require_resume_plan(lane_cfg, state)
 
@@ -1423,23 +1478,39 @@ def do_rewind(cfg, lane, target_step, *, target_index=None):
     top_state = read_state(run, lane="")
     if top_state and top_state.get("status") in ("running", "held"):
         runner.fail(f"run{run:05d}: coordinator is still active")
-    for other_path in iter_lane_state_paths(run):
-        other_lane = other_path.parent.name
-        if other_lane == lane:
-            continue
-        other_state = read_state_file(other_path) or {}
-        if other_state.get("status") in ("running", "held"):
-            runner.fail(
-                f"run{run:05d}: lane [{other_lane}] is "
-                f"{other_state.get('status') or 'active'}; stop/resolve it first"
-            )
+    if dead_pid is None:
+        for other_path in iter_lane_state_paths(run):
+            other_lane = other_path.parent.name
+            if other_lane == lane:
+                continue
+            other_state = read_state_file(other_path) or {}
+            if other_state.get("status") in ("running", "held"):
+                runner.fail(
+                    f"run{run:05d}: lane [{other_lane}] is "
+                    f"{other_state.get('status') or 'active'}; stop/resolve it first"
+                )
 
     path = state_path(run, lane=lane)
     with locked_path(path):
         # Re-read under the state lock so a concurrent resume cannot be overwritten.
         state = read_state(run, lane=lane)
-        if not state or state.get("status") != "stopped":
+        state_stopped = bool(state and state.get("status") == "stopped")
+        state_dead_worker = bool(
+            state and state.get("status") == "running"
+            and state.get("stop_requested") is True
+            and dead_pid is not None
+        )
+        if not state_stopped and not state_dead_worker:
             runner.fail(f"run{run:05d}: lane [{lane}] changed while preparing rewind")
+        if state_dead_worker:
+            try:
+                os.kill(dead_pid, 0)
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                runner.fail(f"cannot re-verify worker PID {dead_pid}: permission denied")
+            else:
+                runner.fail(f"worker PID {dead_pid} became active while preparing rewind")
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         archive = path.parent / "rewind_history" / f"{stamp}_{secrets.token_hex(4)}.json"
         write_json(archive, state)

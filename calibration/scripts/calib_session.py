@@ -14,7 +14,9 @@ Beam momentum comes from myanalysis beam_run_condition.yml and optional UserPara
 --write-table upserts myanalysis table only (not analyzer BeamRunCondition.cc).
 calib_particle is the calibration window and is never used as beam particle.
 """
+import os
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -229,7 +231,27 @@ def merge_session_steps(
 def write_session(path, doc):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.safe_dump(doc, sort_keys=False, default_flow_style=False))
+    existing_mode = None
+    try:
+        existing_mode = path.stat().st_mode & 0o777
+    except OSError:
+        pass
+    staged = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent,
+            prefix=f".{path.name}.", delete=False,
+        ) as stream:
+            staged = Path(stream.name)
+            yaml.safe_dump(doc, stream, sort_keys=False, default_flow_style=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if existing_mode is not None:
+            staged.chmod(existing_mode)
+        os.replace(staged, path)
+    finally:
+        if staged is not None and staged.exists():
+            staged.unlink()
     return path
 
 
@@ -462,7 +484,10 @@ def ensure_session(
 #_____________________________________________________________________________
 def set_session_local(path, local):
     path, doc = load_session_file(path)
-    doc["local"] = bool(local)
+    local = bool(local)
+    if bool(doc.get("local")) == local:
+        return path, doc
+    doc["local"] = local
     write_session(path, doc)
     return path, doc
 

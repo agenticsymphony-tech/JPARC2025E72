@@ -409,6 +409,82 @@ class CalibCliHelpersTests(unittest.TestCase):
         self.assertEqual(state["index"], 0)
         self.assertEqual(state["opts"], {"pass": 1})
 
+    def test_ops_rewind_recovers_only_confirmed_dead_stopped_worker(self):
+        run_dir = self.root / "out/calib/run00105"
+        lane_dir = run_dir / "lanes/bcout"
+        lane_dir.mkdir(parents=True)
+        session = (
+            "run: 105\ncalib_particle: pion\nforce: false\nlocal: false\n"
+            "max_iter: 10\nsteps:\n  - dc_t0\n  - dc_ch_resi\n"
+            "  - dc_reso\n"
+        )
+        (run_dir / "calib_session.yml").write_text(session)
+        (lane_dir / "session.yml").write_text(session)
+        plan = {
+            "calib_particle": "pion", "force": False, "kaon": False,
+            "local": False, "max_iter": 10,
+            "steps": [
+                {"name": "dc_t0", "opts": {}},
+                {"name": "dc_ch_resi", "opts": {}},
+                {"name": "dc_reso", "opts": {}},
+            ],
+        }
+        state_path = lane_dir / "calib_dispatch_state.json"
+        state_path.write_text(json.dumps({
+            "run": 105, "status": "running", "stop_requested": True,
+            "finished": False, "step": "dc_reso", "index": 2, "rc": None,
+            "steps": [{"index": 1, "step": "dc_ch_resi", "rc": 0}], "plan": plan,
+        }))
+        sibling = run_dir / "lanes/bcin/calib_dispatch_state.json"
+        sibling.parent.mkdir(parents=True)
+        sibling.write_text(json.dumps({"status": "running", "step": "dc_ch_resi"}))
+        result = subprocess.run(
+            [sys.executable, str(self.scripts / "ops.py"), "rewind", "105",
+             "--lane", "bcout", "--step", "dc_ch_resi", "--dead-pid", "2147483647"],
+            capture_output=True, text=True, env=self.env, timeout=15, cwd=str(self.root),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        state = json.loads(state_path.read_text())
+        self.assertEqual((state["status"], state["step"], state["index"]),
+                         ("stopped", "dc_ch_resi", 1))
+        archived = list((lane_dir / "rewind_history").glob("*.json"))
+        self.assertEqual(len(archived), 1)
+        self.assertEqual(json.loads(archived[0].read_text())["status"], "running")
+
+    def test_set_session_local_does_not_rewrite_an_unchanged_session(self):
+        path = self.root / "session.yml"
+        path.write_text("run: 105\nlocal: true\nsteps:\n  - hodo\n")
+        original = path.read_bytes()
+        original_mtime = path.stat().st_mtime_ns
+        result = subprocess.run(
+            [sys.executable, "-c",
+             "import sys; sys.path.insert(0, %r); import calib_session as cs; "
+             "cs.set_session_local(%r, True)" % (str(self.scripts), str(path))],
+            capture_output=True, text=True, env=self.env, timeout=15, cwd=str(self.root),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(path.stat().st_mtime_ns, original_mtime)
+
+    def test_ops_stop_targets_only_selected_lane(self):
+        run_dir = self.root / "out/calib/run00105"
+        (run_dir / "lanes/bcout").mkdir(parents=True)
+        (run_dir / "lanes/bcin").mkdir(parents=True)
+        (run_dir / "calib_session.yml").write_text("run: 105\nsteps:\n  - dc_ch_resi\n")
+        bcout = run_dir / "lanes/bcout/calib_dispatch_state.json"
+        bcin = run_dir / "lanes/bcin/calib_dispatch_state.json"
+        bcout.write_text(json.dumps({"run": 105, "status": "running", "step": "dc_reso", "index": 3}))
+        bcin.write_text(json.dumps({"run": 105, "status": "running", "step": "dc_ch_resi", "index": 2}))
+        result = subprocess.run(
+            [sys.executable, str(self.scripts / "ops.py"), "stop", "105",
+             "--lane", "bcout"],
+            capture_output=True, text=True, env=self.env, timeout=15, cwd=str(self.root),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertTrue(json.loads(bcout.read_text()).get("stop_requested"))
+        self.assertFalse(json.loads(bcin.read_text()).get("stop_requested", False))
+        self.assertEqual(json.loads(bcin.read_text())["status"], "running")
+
     def test_ops_rewind_refuses_when_another_lane_is_live(self):
         run_dir = self.root / "out/calib/run00105"
         lane_dir = run_dir / "lanes/bcin"
