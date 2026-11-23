@@ -286,7 +286,10 @@ def read_hand_range(
     if not conf_path.is_file():
         return None
     _, entries = _hand_range_nodes(conf_path.read_text(encoding="utf-8"), conf_path)
-    return entries.get(conf_key(run, suffix, det), (None, None))[0]
+    value = entries.get(conf_key(run, suffix, det), (None, None))[0]
+    if value is None:
+        return None
+    return validate_hand_range(det, value[0], value[1])
 
 
 #_____________________________________________________________________________

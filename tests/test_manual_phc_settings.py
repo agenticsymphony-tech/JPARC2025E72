@@ -76,6 +76,23 @@ class ManualPhcSettingsTests(unittest.TestCase):
                     gate.upsert_phc_conf(1, 'Pi', 'BHT', 1, 9, path=self.conf)
                 self.assertEqual(text, self.conf.read_text())
 
+
+    def test_hand_ranges_reject_unknown_detectors_and_out_of_bounds_channels(self):
+        self.write("limits_dict = {}\n")
+        for det, first, last in (
+            ("BHT", -1, 5),
+            ("BHT", 0, config.NUM_OF_CH["BHT"]),
+            ("NOT_A_DETECTOR", 0, 0),
+        ):
+            with self.subTest(det=det, first=first, last=last):
+                with self.assertRaises(ValueError):
+                    gate.upsert_phc_conf(1, "Pi", det, first, last, path=self.conf)
+        self.assertEqual("limits_dict = {}\n", self.conf.read_text())
+
+        self.write("limits_dict = {'00001_Pi_bht': [0, 63]}\n")
+        with self.assertRaises(ValueError):
+            gate.read_hand_range(1, "Pi", "BHT", path=self.conf)
+
     def test_dynamic_updates_do_not_silently_use_an_old_declaration(self):
         self.write("limits_dict = {'00001_Pi_bht': [1, 8]}\n"
                    "limits_dict['00001_Pi_bht'] = [3, 7]\n")
@@ -144,7 +161,6 @@ class ManualPhcSettingsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "endpoints must be integers"):
             gate.upsert_phc_conf(1, "Pi", "BHT", 2.5, 7.5, path=self.conf)
         self.assertEqual(before, self.conf.read_bytes())
-
 
 if __name__ == '__main__':
     unittest.main()
