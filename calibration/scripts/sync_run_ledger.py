@@ -22,7 +22,7 @@ def main(argv=None):
     parser.add_argument('--local-only', action='store_true', help='Fetch sources and export locally, without Google authentication')
     parser.add_argument('--tab', help='Override destination tab; use a test tab for the first write')
     parser.add_argument('--runs', help='Comma-separated runs or ranges, e.g. 2489,2977-2978')
-    parser.add_argument('--layout-only', action='store_true', help='Move the Hodo group column next to Hodo without syncing run rows')
+    parser.add_argument('--layout-only', action='store_true', help='Move date/time columns next to the run identifiers and Hodo group next to Hodo')
     args = parser.parse_args(argv)
     if args.write and args.local_only:
         parser.error('--write and --local-only are mutually exclusive')

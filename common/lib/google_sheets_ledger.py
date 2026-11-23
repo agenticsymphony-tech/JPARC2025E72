@@ -16,7 +16,7 @@ PROTECTED_SOURCE_HASHES = {
     'a997e6c3361d1df098d1b3676d8eec318a6b41cbd2bf0ae062ec4da78d5a1f38',
 }
 
-HEADERS = ['run_key', 'run番号', 'タイトル', *HUMAN_HEADERS, '較正状態', 'Hodo', 'Hodoグループ', 'BcIn', 'BcOut', 'D5', '解析状態']
+HEADERS = ['run_key', 'run番号', '日付', '開始', '終了', '所要時間', 'タイトル', *HUMAN_HEADERS, '較正状態', 'Hodo', 'Hodoグループ', 'BcIn', 'BcOut', 'D5', '解析状態']
 HEADERS += [name for name in MACHINE_HEADERS if name not in HEADERS]
 
 
@@ -81,12 +81,23 @@ def plan_updates(grid, records, title):
             column = column_name(len(headers)-1)
             updates.append({'range': f'{quoted_tab(title)}!{column}1:{column}1', 'values': [[header]]})
     column_moves = []
-    if 'Hodoグループ' in headers and 'Hodo' in headers:
-        desired_headers = list(headers)
-        group_header = desired_headers.pop(desired_headers.index('Hodoグループ'))
-        desired_headers.insert(desired_headers.index('Hodo')+1, group_header)
-        if desired_headers != headers:
-            column_moves.append({'name': 'Hodoグループ', 'after': 'Hodo'})
+    planned_headers = list(headers)
+    for name, anchor in [
+        ('日付', 'run番号'),
+        ('開始', '日付'),
+        ('終了', '開始'),
+        ('所要時間', '終了'),
+        ('Hodoグループ', 'Hodo'),
+    ]:
+        if name not in planned_headers or anchor not in planned_headers:
+            continue
+        source_index = planned_headers.index(name)
+        destination_index = planned_headers.index(anchor)+1
+        if source_index == destination_index:
+            continue
+        planned_headers.pop(source_index)
+        planned_headers.insert(destination_index, name)
+        column_moves.append({'name': name, 'after': anchor})
     if not table['headers']:
         updates.append({'range': quoted_tab(title)+'!A1:'+column_name(len(headers)-1)+'1', 'values': [headers]})
     occupied = set()
@@ -302,21 +313,25 @@ class SheetsClient:
         table = read_table(self.read(title))
         if table['headers'] != headers:
             raise RuntimeError('Sheet header changed; no run values updated')
-        if plan.get('column_moves') and 'Hodoグループ' in headers and 'Hodo' in headers:
-            source_index = headers.index('Hodoグループ')
-            desired_headers = list(headers)
-            group_header = desired_headers.pop(source_index)
-            destination_index = desired_headers.index('Hodo')+1
-            desired_headers.insert(destination_index, group_header)
-            if desired_headers != headers:
-                self.request('POST', ':batchUpdate', {'requests': [{'moveDimension': {
-                    'source': {'sheetId': sheet_id, 'dimension': 'COLUMNS',
-                               'startIndex': source_index, 'endIndex': source_index+1},
-                    'destinationIndex': destination_index}}]})
-                table = read_table(self.read(title))
-                if table['headers'] != desired_headers:
-                    raise RuntimeError('Hodo group column move was not confirmed; retry sync')
-                headers = desired_headers
+        for move in plan.get('column_moves', []):
+            name, anchor = move['name'], move['after']
+            if name not in headers or anchor not in headers:
+                continue
+            source_index = headers.index(name)
+            destination_index = headers.index(anchor)+1
+            if source_index == destination_index:
+                continue
+            expected_headers = list(headers)
+            moved_header = expected_headers.pop(source_index)
+            expected_headers.insert(destination_index, moved_header)
+            self.request('POST', ':batchUpdate', {'requests': [{'moveDimension': {
+                'source': {'sheetId': sheet_id, 'dimension': 'COLUMNS',
+                           'startIndex': source_index, 'endIndex': source_index+1},
+                'destinationIndex': destination_index}}]})
+            table = read_table(self.read(title))
+            if table['headers'] != expected_headers:
+                raise RuntimeError(f"{name} column move was not confirmed; retry sync")
+            headers = expected_headers
         missing = [record for record in plan['records'] if record['run_key'] not in table['rows']]
         pending = None
         if missing:

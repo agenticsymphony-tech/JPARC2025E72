@@ -397,6 +397,18 @@ class FakeSheets(SheetsClient):
                 elif 'deleteDeveloperMetadata' in update:
                     identifier = update['deleteDeveloperMetadata']['dataFilter']['developerMetadataLookup']['metadataId']
                     self._row_meta.pop(identifier, None)
+                elif 'moveDimension' in update:
+                    move = update['moveDimension']
+                    source = move['source']
+                    start = source['startIndex']
+                    end = source['endIndex']
+                    destination = move['destinationIndex']
+                    width = max((len(row) for row in self.grid), default=0)
+                    for row in self.grid:
+                        row.extend(['']*max(0, width-len(row)))
+                        values = row[start:end]
+                        del row[start:end]
+                        row[destination:destination] = values
                 elif 'appendCells' in update:
                     rows = [[cell.get('userEnteredValue', {}).get('stringValue', '') for cell in row['values']]
                             for row in update['appendCells']['rows']]
@@ -463,6 +475,46 @@ class SheetOwnershipTests(unittest.TestCase):
             rows.append([note if header == 'メモ' else 'tag' if header == 'タグ' else 'personal' if header == '自由列'
                          else record.get(header, '') for header in rows[0]])
         return rows
+
+    def test_layout_moves_time_columns_next_to_run_ids_and_preserves_row_values(self):
+        legacy_headers = [
+            'run_key', 'run番号', 'タイトル', 'メモ', 'タグ', '較正状態', 'Hodo',
+            'Hodoグループ', 'BcIn', 'BcOut', 'D5', '解析状態', '元情報',
+            '日付', '開始', '終了', '所要時間',
+        ] + [header for header in run_ledger.MACHINE_HEADERS
+             if header not in {'run_key', 'run番号', 'タイトル', '較正状態', 'Hodo',
+                               'Hodoグループ', 'BcIn', 'BcOut', 'D5', '解析状態',
+                               '元情報', '日付', '開始', '終了', '所要時間'}]
+        row = dict.fromkeys(run_ledger.MACHINE_HEADERS, '')
+        row.update(run_key='run00001', **{
+            'run番号': '1', '日付': '2025/11/10', '開始': '12:08:00',
+            '終了': '12:31:49', '所要時間': '0:23:49', 'Hodo': '完走',
+            'Hodoグループ': 'htof_2601_group（代表 run02601）',
+        })
+        grid = [legacy_headers + ['自由列']]
+        grid.append(['private memo' if header == 'メモ' else 'private tag' if header == 'タグ'
+                     else 'private value' if header == '自由列' else row.get(header, '')
+                     for header in grid[0]])
+        sheet = FakeSheets(grid)
+        plan = plan_updates(sheet.grid, [row], 'Test')
+        self.assertEqual(
+            ['日付', '開始', '終了', '所要時間'],
+            [move['name'] for move in plan['column_moves'][:4]],
+        )
+        sheet.publish('Test', plan)
+        headers = sheet.grid[0]
+        self.assertEqual(
+            ['run_key', 'run番号', '日付', '開始', '終了', '所要時間'],
+            headers[:6],
+        )
+        self.assertEqual(headers.index('Hodo')+1, headers.index('Hodoグループ'))
+        self.assertEqual('2025/11/10', sheet.grid[1][headers.index('日付')])
+        self.assertEqual('12:08:00', sheet.grid[1][headers.index('開始')])
+        self.assertEqual('12:31:49', sheet.grid[1][headers.index('終了')])
+        self.assertEqual('0:23:49', sheet.grid[1][headers.index('所要時間')])
+        self.assertEqual('private memo', sheet.grid[1][headers.index('メモ')])
+        self.assertEqual('private tag', sheet.grid[1][headers.index('タグ')])
+        self.assertEqual('private value', sheet.grid[1][headers.index('自由列')])
 
     def test_reordered_rows_keep_memos_tags_and_unknown_columns(self):
         sheet = FakeSheets(self.grid())
@@ -630,7 +682,7 @@ class UsageAndStyleTests(unittest.TestCase):
         from common.lib import run_ledger_style
         headers = list(reversed(HEADERS))
         rules = run_ledger_style.rules_for(5, headers)
-        allowed = set(run_ledger_style.STATUS_COLUMNS) | {'run番号', 'タイトル'}
+        allowed = set(run_ledger_style.STATUS_COLUMNS) | {'run番号', 'タイトル', 'Hodoグループ'}
         for rule in rules:
             self.assertTrue(run_ledger_style.owned(rule))
             for region in rule['ranges']:
