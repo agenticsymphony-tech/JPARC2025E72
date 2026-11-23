@@ -512,7 +512,9 @@ def _refresh_current_approval_posts(run, parent, states, failures):
         key = f"awaiting_final_approval:{subject_sha[:8]}"
         previous = failures.get(key)
         previous_text = str(previous.get("text") or "") if isinstance(previous, dict) else ""
-        if "最終承認待ち" in previous_text or "【中止】" in previous_text:
+        if any(marker in previous_text for marker in (
+            "【中止】", "【置き換え済み", "【承認済み", "【停止・再開", "【状態更新",
+        )):
             continue
         ok, message = calib_approval.notify_awaiting_slack(
             int(run), subject_sha, state,
@@ -520,13 +522,14 @@ def _refresh_current_approval_posts(run, parent, states, failures):
         if not ok:
             errors.append(message)
             continue
-        calib_approval.append_approval_journal(int(run), {
-            "event": "subject_refreshed",
-            "subject_sha": subject_sha,
-            "lane": lane or None,
-            "reason": "current_review_subject_changed",
-        })
-        updated.append(message)
+        if message.startswith(("updated failure", "notified failure")):
+            calib_approval.append_approval_journal(int(run), {
+                "event": "approval_post_refreshed",
+                "subject_sha": subject_sha,
+                "lane": lane or None,
+                "reason": "run_lane_stage_context",
+            })
+            updated.append(message)
     return updated, errors
 
 

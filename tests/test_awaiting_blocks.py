@@ -22,7 +22,50 @@ class AwaitingBlocksTests(unittest.TestCase):
         ids = {e["action_id"] for e in actions}
         self.assertEqual(ids, {"calib_approve_run", "calib_revoke_run"})
         self.assertEqual(actions[0]["value"], "42:abcdefghijklmnop")
-        self.assertEqual(actions[1]["value"], "42")
+        self.assertEqual(actions[1]["value"], "42:abcdefghijklmnop")
+
+    def test_final_approval_scope_appears_in_title_buttons_and_confirmations(self):
+        cases = [
+            ({"step": "dc_reso", "opts": {"bcin": True}}, "BcIn", "DC 分解能補正"),
+            ({"step": "dc_reso", "opts": {}}, "BcOut", "DC 分解能補正"),
+            ({"step": "hodo_hdphc", "opts": {"hdphc_round": 2}}, "Hodo", "Hodo PHC 第2ラウンド"),
+        ]
+        for state, lane, stage in cases:
+            with self.subTest(lane=lane):
+                blocks = self.approval.awaiting_action_blocks(42, "sha123", state)
+                title = blocks[0]["text"]["text"]
+                self.assertIn("run00042", title)
+                self.assertIn(lane, title)
+                self.assertIn(stage, title)
+                for button in blocks[1]["elements"]:
+                    label = button["text"]["text"]
+                    confirm = button["confirm"]
+                    self.assertIn("run00042", label)
+                    self.assertIn(lane, label)
+                    self.assertIn(stage, label)
+                    self.assertIn("run00042", confirm["title"]["text"])
+                    self.assertIn(lane, confirm["title"]["text"])
+                    self.assertIn(stage, confirm["title"]["text"])
+                    self.assertIn("run00042", confirm["text"]["text"])
+                    self.assertIn(lane, confirm["text"]["text"])
+                    self.assertIn(stage, confirm["text"]["text"])
+
+    def test_existing_pending_approval_is_updated_in_place(self):
+        from common.lib import final_qa_index, slack_notify
+
+        state = {"step": "dc_reso", "opts": {"bcin": True}}
+        key = "awaiting_final_approval:12345678"
+        previous = {"failures": {key: {"text": "old pending text", "ts": "123.456"}}}
+        with mock.patch.object(slack_notify, "load_state", return_value=previous), \
+             mock.patch.object(final_qa_index, "index_from_subject", return_value={"n_pdf": 2}), \
+             mock.patch.object(slack_notify, "try_update_failure_message", return_value=(True, "updated")) as update, \
+             mock.patch.object(slack_notify, "try_notify_failure") as post:
+            ok, message = self.approval.notify_awaiting_slack(42, "12345678abcdef", state)
+        self.assertTrue(ok)
+        self.assertEqual(message, "updated")
+        update.assert_called_once()
+        post.assert_not_called()
+        self.assertIn("run00042 BcIn DC 分解能補正", update.call_args.args[2])
 
     def test_step_gate_blocks_have_three_actions(self):
         blocks = self.approval.step_gate_action_blocks(

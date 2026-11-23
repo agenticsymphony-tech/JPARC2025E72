@@ -768,22 +768,78 @@ def awaiting_stage_summary(
 
 
 #_____________________________________________________________________________
+def awaiting_lane_stage(run: int, st: dict[str, Any] | None = None) -> tuple[str, str]:
+    """Return the lane and final stage labels shown in approval prompts."""
+    state = st if isinstance(st, dict) else {}
+    step = str(state.get("step") or "")
+    opts = state.get("opts") if isinstance(state.get("opts"), dict) else {}
+    if not step:
+        history = state.get("steps") if isinstance(state.get("steps"), list) else []
+        if history and isinstance(history[-1], dict):
+            step = str(history[-1].get("step") or "")
+            if not opts and isinstance(history[-1].get("opts"), dict):
+                opts = history[-1]["opts"]
+    if not step:
+        plan = state.get("plan") if isinstance(state.get("plan"), dict) else {}
+        planned_steps = plan.get("steps") if isinstance(plan.get("steps"), list) else []
+        if planned_steps and isinstance(planned_steps[-1], dict):
+            step = str(planned_steps[-1].get("name") or "")
+            if not opts and isinstance(planned_steps[-1].get("opts"), dict):
+                opts = planned_steps[-1]["opts"]
+
+    lane = str(state.get("lane") or state.get("lane_id") or "").lower()
+    if lane not in {"bcin", "bcout", "hodo", "d5"}:
+        if step.startswith("hodo"):
+            lane = "hodo"
+        elif step.startswith("d5"):
+            lane = "d5"
+        elif step.startswith("dc"):
+            lane = "bcin" if opts.get("bcin") else "bcout"
+        else:
+            lane = "unknown"
+    lane_label = {"bcin": "BcIn", "bcout": "BcOut", "hodo": "Hodo", "d5": "D5"}.get(
+        lane, "レーン不明",
+    )
+    return lane_label, stage_title(step, opts) if step else "段階不明"
+
+
+#_____________________________________________________________________________
+def awaiting_title(run: int, st: dict[str, Any] | None = None) -> str:
+    lane, stage = awaiting_lane_stage(run, st)
+    return f"run{int(run):05d} {lane} {stage}"
+
+
+#_____________________________________________________________________________
 def awaiting_action_blocks(
     run: int, sha: str, st: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Block Kit Approve/Revoke buttons for the awaiting note."""
-    short = (sha or "")[:8]
+    """Block Kit approval controls identify the run, lane, and final stage."""
     run_s = str(int(run))
+    scope = awaiting_title(int(run), st)
     detail = awaiting_stage_summary(int(run), st)
+    approve_label = f"{scope} 承認"
+    revoke_label = f"{scope} 承認取消"
+    approve_confirm = {
+        "title": {"type": "plain_text", "text": f"{scope} を最終承認"},
+        "text": {"type": "mrkdwn", "text": f"{scope}について、最後のQAを確認したうえで最終承認しますか？"},
+        "confirm": {"type": "plain_text", "text": "最終承認"},
+        "deny": {"type": "plain_text", "text": "戻る"},
+    }
+    revoke_confirm = {
+        "title": {"type": "plain_text", "text": f"{scope} の承認を取消"},
+        "text": {"type": "mrkdwn", "text": f"{scope}の最終承認を取り消しますか？"},
+        "confirm": {"type": "plain_text", "text": "承認を取消"},
+        "deny": {"type": "plain_text", "text": "戻る"},
+    }
     return [
         {
             "type": "section",
             "text": {
                 "type": "mrkdwn",
                 "text": (
-                    f"*run{int(run):05d}* 【最終承認待ち】\n"
+                    f"*{scope}｜最終承認待ち*\n"
                     f"{detail}\n"
-                    "この対象の較正処理は終了しました。最後のQAを確認して『最終承認』を選んでください。"
+                    "この対象の較正処理は終了しました。最後のQAを確認してから選んでください。"
                 ),
             },
         },
@@ -794,15 +850,17 @@ def awaiting_action_blocks(
                 {
                     "type": "button",
                     "action_id": "calib_approve_run",
-                    "text": {"type": "plain_text", "text": "最終承認"},
+                    "text": {"type": "plain_text", "text": approve_label},
                     "style": "primary",
+                    "confirm": approve_confirm,
                     # Pin the viewed subject version: run:subject_sha
                     "value": f"{run_s}:{sha}",
                 },
                 {
                     "type": "button",
                     "action_id": "calib_revoke_run",
-                    "text": {"type": "plain_text", "text": "承認を取り消す"},
+                    "text": {"type": "plain_text", "text": revoke_label},
+                    "confirm": revoke_confirm,
                     "value": f"{run_s}:{sha}",
                 },
             ],
@@ -1263,18 +1321,27 @@ def notify_awaiting_slack(
     else:
         n_pdf = final_qa_index.index_summary(int(run)).get("n_pdf", 0)
     detail = awaiting_stage_summary(int(run), st)
+    scope = awaiting_title(int(run), st)
+    key = f"awaiting_final_approval:{short}"
     text = (
-        f"run{int(run):05d}: awaiting final QA approval — {detail} "
-        f"subject_sha={short}… QA PDFs={n_pdf}. "
-        f"/calib approve {int(run)}  "
-        f"(Web: final_approval_web port 8766)"
+        f"*{scope}｜最終承認待ち*\n"
+        f"{detail}\n"
+        f"subject_sha={short}… QA PDF={n_pdf}件。"
+        f"/calib approve {int(run)}  (Web: final_approval_web port 8766)"
     )
-    return slack_notify.try_notify_failure(
-        int(run),
-        f"awaiting_final_approval:{short}",
-        text,
-        blocks=awaiting_action_blocks(int(run), sha, st),
-    )
+    blocks = awaiting_action_blocks(int(run), sha, st)
+    previous = (slack_notify.load_state(int(run)).get("failures") or {}).get(key)
+    previous_text = str(previous.get("text") or "") if isinstance(previous, dict) else ""
+    terminal_markers = ("【中止】", "【置き換え済み", "【承認済み", "【停止・再開", "【状態更新")
+    if previous_text and any(marker in previous_text for marker in terminal_markers):
+        return True, f"terminal approval post preserved: {key}"
+    if previous_text == text:
+        return True, f"dedup: {key}"
+    if isinstance(previous, dict):
+        return slack_notify.try_update_failure_message(
+            int(run), key, text, blocks=blocks,
+        )
+    return slack_notify.try_notify_failure(int(run), key, text, blocks=blocks)
 
 
 #_____________________________________________________________________________
