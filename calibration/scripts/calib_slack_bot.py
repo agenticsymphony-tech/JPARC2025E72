@@ -22,7 +22,7 @@ Slash command (register /calib in the Slack app):
 
 Block Kit:
   - Approve / Revoke on awaiting-final (calib_approve_run / calib_revoke_run)
-  - Proceed / Refit / Stop on step gate / EXIT_CHECK; resi-only repeat on DC resi gates
+  - Proceed / Refit / Stop on step gate / EXIT_CHECK; repeat from resi on DC gates
     (calib_step_proceed / calib_step_refit / calib_step_resi_again / calib_step_stop)
   - Custom PHC range modal (calib_phc_custom → calib_phc_custom_modal)
   - Go PHC refit when all ranges set (calib_phc_go)

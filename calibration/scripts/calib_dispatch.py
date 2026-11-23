@@ -1517,7 +1517,7 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
             runner.info(
                 f"held after step {name} (exit_check rc={rc}); "
                 f"waiting for Slack Proceed / Refit / Stop "
-                f"(or ./ops.py decide {cfg['run']} continue|refit|resi-again)"
+                f"(or ./ops.py decide {cfg['run']} continue|refit)"
             )
             decision = wait_held_decision(
                 cfg["run"], hold.get("id"), label="exit_check",
