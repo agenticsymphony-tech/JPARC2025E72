@@ -55,6 +55,64 @@ class PortalTests(unittest.TestCase):
         for app in others:
             self.assertIs(first.preview_lock, app.preview_lock)
 
+    def test_cached_workspace_rebinds_group_input_without_reusing_staged_edits(self):
+        query = {"run": ["12"], "particle": ["Pi"]}
+        app = self.portal.resolve(query)
+        old = app.state()
+        token = app.token
+        web.write_json(app.staging_path, dict(fingerprint=old["fingerprint"],
+                       staged={"bh2-3-u": {"settings": "old-input"}}, receipts={}, revision=1))
+        group_root = self.folder/"merged/run00012_Hodo.root"
+        group_root.parent.mkdir()
+        group_root.write_bytes(b"new-group-input")
+        group = {"name": "beam_group", "runs": [12, 13], "representative_run": 12,
+                 "calib_particle": "pion"}
+        with patch.object(web.hodo_group, "resolve_representative_input",
+                          return_value=(group_root, group)):
+            current = self.portal.resolve(query)
+        self.assertIs(app, current)
+        self.assertEqual(token, current.token)
+        state = current.state()
+        self.assertEqual(str(group_root), state["input_root"])
+        self.assertEqual([12, 13], state["hodo_group_runs"])
+        self.assertEqual("beam_group", state["hodo_group"])
+        self.assertEqual(str(current.fit_output()), state["fit_root"])
+        self.assertEqual(str(web.fit_overrides.overrides_path(12)), state["override_path"])
+        self.assertNotEqual(old["fingerprint"], state["fingerprint"])
+        self.assertFalse(state["staged"])
+        self.assertIn("破棄", state["notice"])
+        with self.assertRaisesRegex(ValueError, "変わり"):
+            current.require_current({"fingerprint": old["fingerprint"]}, current.document())
+
+    def test_cached_group_metadata_refresh_preserves_unchanged_input(self):
+        query = {"run": ["12"], "particle": ["Pi"]}
+        root = Path(web.config.DATA_DIR)/"run00012_Hodo.root"
+        group = {"name": "beam_group", "runs": [12, 13], "representative_run": 12}
+        with patch.object(web.hodo_group, "resolve_representative_input", return_value=(root, group)):
+            app = self.portal.resolve(query)
+        before = app.state()
+        changed = dict(group, runs=[12, 14])
+        with patch.object(web.hodo_group, "resolve_representative_input", return_value=(root, changed)):
+            current = self.portal.resolve(query)
+        after = current.state()
+        self.assertIs(current, app)
+        self.assertEqual(before["fingerprint"], after["fingerprint"])
+        self.assertEqual(before["gate"], after["gate"])
+        self.assertEqual([12, 14], after["hodo_group_runs"])
+
+    def test_run_listing_identifies_group_and_individual_results(self):
+        root = Path(web.config.DATA_DIR)/"run00012_Hodo.root"
+        group = {"name": "beam_group", "runs": [12, 14], "representative_run": 12}
+
+        def resolve(run, default):
+            return (root, group) if run == 12 else (default, None)
+
+        with patch.object(web.hodo_group, "resolve_representative_input", side_effect=resolve):
+            rows = self.portal.available()
+        for row in rows:
+            self.assertEqual("beam_group" if row["run"] == 12 else None, row["hodo_group"])
+            self.assertEqual([12, 14] if row["run"] == 12 else [], row["hodo_group_runs"])
+
     def test_particle_ambiguity_requires_selection_without_a_session(self):
         self.fit(12, "K", "hdprm")
         with self.assertRaisesRegex(ValueError, "PiとK"):

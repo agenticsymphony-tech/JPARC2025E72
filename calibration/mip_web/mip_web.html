@@ -5,7 +5,7 @@
 @media(max-width:900px){#grid{grid-template-columns:repeat(2,minmax(0,1fr))}.edit-layout{grid-template-columns:1fr}#plot{height:400px}}@media(max-width:480px){header{padding:12px}main{padding:14px 12px}.smallplot{height:170px}.tilehead{display:block}.tilehead button{width:100%}#plot{height:320px}th,td{padding:6px}}@media(pointer:coarse){button,select,input{min-height:44px}}
 </style></head><body>
 <header><h1 id="page-title">ADC MIP 調整 · BH2</h1><span id="run-label"></span><a href="/">runを選び直す</a></header>
-<main><div id="error" class="notice error" role="alert" hidden></div><div id="notice" class="notice" hidden></div><div id="busy" role="status" aria-live="polite"></div>
+<main><section class="notice"><div id="target-context"></div><details><summary>入力と保存先</summary><div id="source-context" style="overflow-wrap:anywhere"></div></details></section><div id="error" class="notice error" role="alert" hidden></div><div id="notice" class="notice" hidden></div><div id="busy" role="status" aria-live="polite"></div>
 <section id="waiting" class="wait" hidden><h2>校正を再実行しています</h2><p id="job-message"></p><p class="muted">完了後、新しい結果の一覧に戻ります。Slackに届くQAを確認してください。</p></section>
 <div id="workspace"><div class="toolbar"><label>校正段階 <select id="stage"><option value="hdprm">BH2 ADC MIP</option><option value="t0">BH2 T0 offset</option></select></label><span id="location">全チャンネル</span><label>Y軸 <select id="scale"><option value="linear">Linear</option><option value="log">Log</option></select></label><span class="spacer" id="pending">仮保存 0 ch</span></div>
 <section id="overview"><div id="gate-note" class="muted"></div><div id="grid"></div><div class="pagination"><button id="prev">前へ</button><span id="page-label"></span><button id="next">次へ</button></div><div class="actions"><button id="review" class="primary" disabled>Writeする内容を確認</button></div></section>
@@ -46,7 +46,17 @@ function updateButtons(){
 }
 function invalidateCurve(){clearTimeout(curveTimer);curveTimer=null;curveSequence++;}
 
-function applyState(next){state=next;$('stage').value=state.mode||'hdprm';$('page-title').textContent=state.mode==='t0'?'T0 offset 調整 · BH2':'ADC MIP 調整 · BH2';document.title=state.mode==='t0'?'BH2 T0 offset':'BH2 ADC MIP';$('histogram-label').textContent=state.mode==='t0'?'階段線: 時間差分布':'階段線: ADC分布';for(const option of $('function').options){option.disabled=option.hidden=state.mode==='t0'&&option.value!=='gaussian';}$('run-label').textContent=`run${String(state.run).padStart(5,'0')} / ${state.particle}`;if(state.input_selection==='All')$('run-label').textContent+=' / 入力 All（PID選別なし）';$('pending').textContent=`仮保存 ${Object.keys(state.staged).length} ch`;$('gate-note').textContent=state.gate.reason||'Write後は、このADC/TDC段階を再実行して確認待ちに戻ります。';if(state.notice){$('notice').textContent=state.notice;$('notice').hidden=false;}updateButtons();}
+function showTargetContext(next){
+ const runLabel=run=>'run'+String(run).padStart(5,'0');
+ $('target-context').textContent=next.hodo_group?'Hodoグループ: '+next.hodo_group+' / 代表 '+runLabel(next.run)+((next.hodo_group_runs||[]).length?' / メンバー '+next.hodo_group_runs.map(runLabel).join(', '):''):'個別run: '+runLabel(next.run);
+ $('source-context').replaceChildren();
+ for(const [label,path] of [[next.hodo_group?'グループ入力':'Hodo入力',next.input_root],['表示中のFit結果',next.fit_root],['手直しの保存先',next.override_path]]){
+  if(!path)continue;
+  const row=document.createElement('div'),value=document.createElement('code');value.textContent=path;
+  row.append(label+': ',value);$('source-context').append(row);
+ }
+}
+function applyState(next){state=next;showTargetContext(next);$('stage').value=state.mode||'hdprm';$('page-title').textContent=state.mode==='t0'?'T0 offset 調整 · BH2':'ADC MIP 調整 · BH2';document.title=state.mode==='t0'?'BH2 T0 offset':'BH2 ADC MIP';$('histogram-label').textContent=state.mode==='t0'?'階段線: 時間差分布':'階段線: ADC分布';for(const option of $('function').options){option.disabled=option.hidden=state.mode==='t0'&&option.value!=='gaussian';}$('run-label').textContent=`run${String(state.run).padStart(5,'0')} / ${state.particle}`;if(state.input_selection==='All')$('run-label').textContent+=' / 入力 All（PID選別なし）';$('pending').textContent=`仮保存 ${Object.keys(state.staged).length} ch`;$('gate-note').textContent=state.gate.reason||'Write後は、このADC/TDC段階を再実行して確認待ちに戻ります。';if(state.notice){$('notice').textContent=state.notice;$('notice').hidden=false;}updateButtons();}
 function view(name){if(screen!==name)invalidateCurve();screen=name;for(const id of ['overview','editor','confirmation'])$(id).hidden=id!==name;$('location').textContent=name==='editor'?label(selected):name==='confirmation'?'Write前の確認':'全チャンネル';}
 function layout(small=false){const style=getComputedStyle(document.documentElement);return {paper_bgcolor:style.getPropertyValue('--bg').trim(),plot_bgcolor:style.getPropertyValue('--bg').trim(),font:{family:'system-ui',color:style.getPropertyValue('--fg').trim(),size:small?11:13},margin:small?{l:38,r:8,t:12,b:38}:{l:55,r:18,t:20,b:55},showlegend:false,xaxis:{title:{text:state.mode==='t0'?'時間差 / ns':'ADC channel',font:{size:small?11:13}},gridcolor:style.getPropertyValue('--line').trim(),zeroline:false},yaxis:{title:small?undefined:{text:'Counts'},type:$('scale').value,gridcolor:style.getPropertyValue('--line').trim(),zeroline:false},uirevision:small?'overview':selected};}
 // Plotly needs resolved RGB values rather than CSS light-dark expressions.

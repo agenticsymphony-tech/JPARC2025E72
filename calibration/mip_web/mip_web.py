@@ -160,7 +160,9 @@ class App:
             gate = {"hold_id": None, "reason": str(error)}
         return {"run": self.run, "particle": self.particle, "mode": self.mode,
                 "hodo_group": self.hodo_group["name"] if self.hodo_group else None,
-                "input_root": str(self.root),
+                "hodo_group_runs": list(self.hodo_group["runs"]) if self.hodo_group else [],
+                "input_root": str(self.root), "fit_root": str(self.fit_output()),
+                "override_path": str(fit_overrides.overrides_path(self.run)),
                 "input_selection": hodo_selection.histogram_particle(self.run, self.particle),
                 "fingerprint": doc["fingerprint"],
                 "revision": doc["revision"], "staged": doc["staged"], "notice": doc.get("notice", ""),
@@ -510,7 +512,7 @@ class Portal:
                 continue
             run = int(match[1])
             default_root = Path(config.DATA_DIR) / f"run{run:05d}_Hodo.root"
-            input_root, _ = hodo_group.resolve_representative_input(run, default_root)
+            input_root, group = hodo_group.resolve_representative_input(run, default_root)
             if not input_root.is_file():
                 continue
             mode = "t0" if match[2] == "T0_Offset" else "hdprm"
@@ -532,6 +534,8 @@ class Portal:
             except (OSError, ValueError):
                 readiness = (False, "結果ファイルを読み取れません")
             rows.append({"run": run, "particle": match[3], "mode": mode,
+                         "hodo_group": group["name"] if group else None,
+                         "hodo_group_runs": list(group["runs"]) if group else [],
                          "input_selection": hodo_selection.histogram_particle(run, match[3]),
                          "ready": readiness[0], "reason": readiness[1]})
         return sorted(rows, key=lambda row: (-row["run"], row["particle"], row["mode"]))
@@ -579,7 +583,11 @@ class Portal:
                 app = App(run, particle, mode)
                 app.preview_lock = self.preview_lock
                 self.applications[key] = app
-            return self.applications[key]
+            app = self.applications[key]
+        # Keep the browser token, but bind cached workspaces to the current group input.
+        with app.lock:
+            app.root, app.hodo_group = input_root, group
+        return app
 
 
 def handler(app=None, t0_app=None, portal=None):
