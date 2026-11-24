@@ -323,11 +323,12 @@ def refresh_parent(run, *, config_path=None):
             previous = state.get("header_status") or {}
             if (previous.get("signature"), previous.get("thread_ts"), previous.get("channel_id")) == (signature, ts, channel):
                 return True, "unchanged"
-        # Keep the PDF/notification state lock free while waiting for Slack.
-        ok, _, message = slack_notify._api("chat.update", cfg["token"], {
-            "channel": channel, "ts": ts, "text": text,
-            **layout,
-        })
+        # Keep the per-run state lock free, but serialize every outbound API write.
+        with slack_notify.outbound_transaction():
+            ok, _, message = slack_notify._api("chat.update", cfg["token"], {
+                "channel": channel, "ts": ts, "text": text,
+                **layout,
+            })
         if not ok:
             return False, message
         with locked_path(path):

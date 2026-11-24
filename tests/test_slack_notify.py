@@ -161,6 +161,18 @@ class SlackNotifyUnitTests(unittest.TestCase):
         self.assertEqual(state["thread_ts"], "111.222")
         self.assertIn("hdprm|Pi|run00001_hodo_hdprm_Pi.pdf", state["posts"])
 
+    def test_group_hodo_caption_identifies_merged_input_and_parameter_run(self):
+        manifest = {"meta": {"hodo_group": "htof_2601_2607"}}
+        with mock.patch.object(self.sn, "post_pdf", return_value=(True, "uploaded")) as post:
+            ok, message = self.sn.post_hodo_qa(
+                2601, "hdprm", kaon=True, pdf_path=self.out / "group.pdf",
+                manifest=manifest,
+            )
+        self.assertTrue(ok, message)
+        caption = post.call_args.args[3]
+        self.assertIn("Hodo group htof_2601_2607 の結合 ROOT", caption)
+        self.assertIn("出力param: run02601", caption)
+
     def test_post_pdf_retries_upload_once(self):
         pdf = self.out / "img/run00003/retry.pdf"
         pdf.parent.mkdir(parents=True, exist_ok=True)

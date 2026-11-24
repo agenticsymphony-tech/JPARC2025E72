@@ -415,6 +415,9 @@ def post_hodo_qa(
     mid = f"{mode}_ftof" if ftof and mode in ("hdprm", "hdphc") else mode
     caption = f"run{run:05d} hodo {mid} ({suffix})"
     meta = (manifest or {}).get("meta") or {}
+    group_name = str(meta.get("hodo_group") or "").strip()
+    if group_name:
+        caption += f"\n入力: Hodo group {group_name} の結合 ROOT / 出力param: run{run:05d}"
     if meta.get("input_selection") == "All":
         caption += f"\n入力: All（PID選別なし） / 出力param: {suffix}"
         if mode == "t0":

@@ -125,6 +125,19 @@ class ParentStatusTests(unittest.TestCase):
             self.assertTrue(status.refresh_parent(2977)[0])
         api.assert_called_once()
 
+    def test_parent_message_update_uses_global_outbound_gate(self):
+        self.lane('hodo')
+        self.thread()
+        with mock.patch.object(
+            slack_notify, 'outbound_transaction',
+            wraps=slack_notify.outbound_transaction,
+        ) as outbound, mock.patch.object(
+            slack_notify, '_api', return_value=(True, {}, 'ok'),
+        ):
+            ok, message = status.refresh_parent(2977)
+        self.assertTrue(ok, message)
+        outbound.assert_called_once()
+
     def test_concurrent_pdf_receipt_is_preserved_and_not_blocked_by_network(self):
         self.lane('hodo'); self.thread()
         finished = threading.Event()
