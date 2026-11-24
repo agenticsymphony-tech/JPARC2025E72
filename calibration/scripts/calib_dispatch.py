@@ -2367,6 +2367,50 @@ def do_start(cfg, dry_run):
 
 
 #_____________________________________________________________________________
+def validate_residual_before_resume(run, lane_cfg, start_index, *, lane=None):
+    """Refuse to skip dc_ch_resi unless current write and threshold evidence exists."""
+    preceding_resi = []
+    for index, raw in enumerate(lane_cfg.get("steps") or []):
+        if index >= start_index:
+            break
+        name, _ = normalize_step(raw, index)
+        if name == "dc_ch_resi":
+            preceding_resi.append((index, raw))
+    if not preceding_resi:
+        return
+
+    _, raw_resi = preceding_resi[-1]
+    resolved_lane = lane or calib_lanes.lane_of_step(raw_resi)
+    if resolved_lane not in (calib_lanes.LANE_BCIN, calib_lanes.LANE_BCOUT):
+        return
+    blc = "BLC1" if resolved_lane == calib_lanes.LANE_BCIN else "BLC2"
+    particle = str(
+        lane_cfg.get("calib_particle")
+        or ("kaon" if lane_cfg.get("kaon") else "pion")
+    ).lower()
+    suffix = "K" if particle in ("k", "kaon") else "Pi"
+
+    from common.lib import calib_progress
+    import calib_convergence
+
+    rows = calib_progress.read_progress_tail(int(run), n=1000000)
+    history = calib_convergence.history_path(int(run), blc, "resi", suffix)
+    history_lines = history.read_text(errors="replace").splitlines() if history.is_file() else []
+    valid, reason = calib_convergence.residual_resume_validation(
+        rows, resolved_lane, blc, history_lines,
+    )
+    if valid:
+        runner.info(f"run{int(run):05d}: dc_ch_resi resume evidence valid: {reason}")
+        return
+    runner.fail(
+        f"run{int(run):05d}: resume would skip dc_ch_resi, but current residual "
+        f"policy is not verified ({reason}); rewind first with: python3 "
+        f"calibration/scripts/ops.py rewind {int(run)} --lane {resolved_lane} "
+        f"--step dc_ch_resi"
+    )
+
+
+#_____________________________________________________________________________
 def do_resume(cfg, dry_run, *, lane=None):
     """Resume stopped dispatch. lane= forces that lane worker state."""
     run = int(cfg["run"])
@@ -2387,10 +2431,13 @@ def do_resume(cfg, dry_run, *, lane=None):
             )
         lane_cfg = cfg_for_lane_resume(cfg, lane)
         require_resume_plan(lane_cfg, st)
-        _ensure_slack_bot_for_gates(lane_cfg, dry_run)
         os.environ[calib_lanes.LANE_ENV] = lane
         try:
             start_index = resume_start_index(st)
+            validate_residual_before_resume(
+                run, lane_cfg, start_index, lane=lane,
+            )
+            _ensure_slack_bot_for_gates(lane_cfg, dry_run)
             hist = st.get("steps")
             if not isinstance(hist, list):
                 hist = []
@@ -2474,8 +2521,11 @@ def do_resume(cfg, dry_run, *, lane=None):
         )
         return
     require_resume_plan(cfg, st)
-    _ensure_slack_bot_for_gates(cfg, dry_run)
     start_index = resume_start_index(st)
+    validate_residual_before_resume(
+        run, cfg, start_index, lane=calib_lanes.active_lane(),
+    )
+    _ensure_slack_bot_for_gates(cfg, dry_run)
     hist = st.get("steps")
     if not isinstance(hist, list):
         hist = []

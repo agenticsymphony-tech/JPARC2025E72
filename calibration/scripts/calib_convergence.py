@@ -21,6 +21,8 @@ before=/after= content hashes, then write, then `written`. Idempotency uses appl
 import datetime
 import hashlib
 import json
+import math
+import re
 import sys
 from pathlib import Path
 
@@ -68,6 +70,72 @@ def enforce_residual_minimum_writes(state, step, pass_number):
     if state == CONVERGED and residual_minimum_write_required(step, pass_number):
         return WRITTEN
     return state
+
+
+#_____________________________________________________________________________
+def residual_resume_validation(progress_rows, lane, blc, history_lines):
+    """Validate that the latest completed fine resi pass meets current policy."""
+    threshold_mm = residual_threshold_mm(blc)
+    lane_rows = [
+        row for row in progress_rows
+        if isinstance(row, dict)
+        and row.get("event") == "substage"
+        and row.get("step") == "dc_ch_resi"
+        and row.get("lane") == lane
+    ]
+    if not lane_rows:
+        return False, "no lane-specific dc_ch_resi progress record"
+
+    def pass_number(row):
+        match = re.fullmatch(r"resi\[pass=(\d+)\]", str(row.get("stage") or ""))
+        return int(match.group(1)) if match else None
+
+    terminal = lane_rows[-1]
+    if (terminal.get("status") != "done" or terminal.get("rc") != 0
+            or pass_number(terminal) is None):
+        return False, "latest dc_ch_resi progress is not a successful completion"
+
+    latest_start = None
+    for index in range(len(lane_rows) - 1, -1, -1):
+        if pass_number(lane_rows[index]) == 1:
+            latest_start = index
+            break
+    if latest_start is None:
+        return False, "completed pass sequence does not include pass 1"
+
+    attempt = lane_rows[latest_start:]
+    numbers = [pass_number(row) for row in attempt]
+    last_pass = pass_number(terminal)
+    if numbers != list(range(1, last_pass + 1)):
+        return False, "latest dc_ch_resi pass sequence is incomplete"
+    written_passes = sum(row.get("rc") == 2 for row in attempt[:-1])
+    if written_passes < DC_CH_RESI_MIN_WRITES:
+        return False, (
+            f"latest dc_ch_resi completed with {written_passes} written pass(es); "
+            f"current minimum is {DC_CH_RESI_MIN_WRITES}"
+        )
+
+    latest_measurement = None
+    for line in history_lines:
+        fields = line.split("\t") if "\t" in line else line.split()
+        if len(fields) >= 4 and fields[1] == blc:
+            latest_measurement = fields
+    if latest_measurement is None:
+        return False, f"no {blc} residual measurement record"
+    try:
+        final_correction_mm = float(latest_measurement[2])
+    except (TypeError, ValueError):
+        return False, f"invalid {blc} residual measurement value"
+    if (latest_measurement[3] != CONVERGED or not math.isfinite(final_correction_mm)
+            or abs(final_correction_mm) >= threshold_mm):
+        return False, (
+            f"latest {blc} residual record is not converged within "
+            f"{threshold_mm * 1e3:.0f} um"
+        )
+    return True, (
+        f"{written_passes} written pass(es), final {blc} correction "
+        f"{final_correction_mm * 1e3:.3g} um < {threshold_mm * 1e3:.0f} um"
+    )
 
 
 #_____________________________________________________________________________

@@ -97,6 +97,7 @@ def populate_dispatch_lib(
     )
 
     shutil.copy(repo / "calibration" / "scripts" / "calib_dispatch.py", scripts)
+    shutil.copy(repo / "calibration" / "scripts" / "calib_convergence.py", scripts)
     for name in (
         "runner.py", "calib_approval.py", "qa_session.py",
         "calib_anomaly.py", "calib_progress.py",

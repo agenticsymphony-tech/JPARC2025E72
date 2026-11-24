@@ -409,6 +409,119 @@ class CalibCliHelpersTests(unittest.TestCase):
         self.assertEqual(state["index"], 0)
         self.assertEqual(state["opts"], {"pass": 1})
 
+    def test_ops_resume_refuses_to_skip_unverified_dc_ch_resi(self):
+        run_dir = self.root / "out/calib/run00105"
+        lane_dir = run_dir / "lanes/bcout"
+        lane_dir.mkdir(parents=True)
+        session = (
+            "run: 105\ncalib_particle: kaon\nkaon: true\nforce: false\n"
+            "local: true\nmax_iter: 10\nsteps:\n  - dc_t0\n  - dc_drift\n"
+            "  - dc_ch_resi\n  - dc_reso\n"
+        )
+        (run_dir / "calib_session.yml").write_text(session)
+        (lane_dir / "session.yml").write_text(session)
+        plan = {
+            "calib_particle": "kaon", "force": False, "kaon": True,
+            "local": True, "max_iter": 10,
+            "steps": [
+                {"name": "dc_t0", "opts": {}},
+                {"name": "dc_drift", "opts": {}},
+                {"name": "dc_ch_resi", "opts": {}},
+                {"name": "dc_reso", "opts": {}},
+            ],
+        }
+        (lane_dir / "calib_dispatch_state.json").write_text(json.dumps({
+            "run": 105, "status": "stopped", "finished": False,
+            "step": "dc_ch_resi", "index": 2, "rc": 0,
+            "steps": [
+                {"index": 0, "step": "dc_t0", "rc": 0},
+                {"index": 1, "step": "dc_drift", "rc": 0},
+                {"index": 2, "step": "dc_ch_resi", "rc": 0},
+            ],
+            "plan": plan,
+        }))
+        (run_dir / "progress.jsonl").write_text(json.dumps({
+            "event": "substage", "lane": "bcout", "step": "dc_ch_resi",
+            "stage": "resi[pass=1]", "rc": 0, "status": "done",
+        }) + "\n")
+        (run_dir / "dc_BLC2_resi_K.txt").write_text(
+            "2026-01-01T00:00:00\tBLC2\t0.0063\tconverged\t\n"
+        )
+
+        result = subprocess.run(
+            [sys.executable, str(self.scripts / "ops.py"), "resume", "105",
+             "--lane", "bcout", "--dry"],
+            capture_output=True, text=True, env=self.env, timeout=15,
+            cwd=str(self.root),
+        )
+        output = result.stderr + result.stdout
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("resume would skip dc_ch_resi", output)
+        self.assertIn("rewind 105 --lane bcout --step dc_ch_resi", output)
+        self.assertFalse((run_dir / "lanes/bcout/rewind_history").exists())
+
+    def test_ops_resume_accepts_verified_dc_ch_resi_history(self):
+        run_dir = self.root / "out/calib/run00105"
+        lane_dir = run_dir / "lanes/bcout"
+        lane_dir.mkdir(parents=True)
+        session = (
+            "run: 105\ncalib_particle: kaon\nkaon: true\nforce: false\n"
+            "local: true\nmax_iter: 10\nsteps:\n  - dc_t0\n  - dc_drift\n"
+            "  - dc_ch_resi\n  - dc_reso\n"
+        )
+        (run_dir / "calib_session.yml").write_text(session)
+        (lane_dir / "session.yml").write_text(session)
+        plan = {
+            "calib_particle": "kaon", "force": False, "kaon": True,
+            "local": True, "max_iter": 10,
+            "steps": [
+                {"name": "dc_t0", "opts": {}},
+                {"name": "dc_drift", "opts": {}},
+                {"name": "dc_ch_resi", "opts": {}},
+                {"name": "dc_reso", "opts": {}},
+            ],
+        }
+        (lane_dir / "calib_dispatch_state.json").write_text(json.dumps({
+            "run": 105, "status": "stopped", "finished": False,
+            "step": "dc_ch_resi", "index": 2, "rc": 0,
+            "steps": [
+                {"index": 0, "step": "dc_t0", "rc": 0},
+                {"index": 1, "step": "dc_drift", "rc": 0},
+                {"index": 2, "step": "dc_ch_resi", "rc": 0},
+            ],
+            "plan": plan,
+        }))
+        progress = []
+        for pass_number in range(1, 4):
+            progress.append({
+                "event": "substage", "lane": "bcout", "step": "dc_ch_resi",
+                "stage": f"resi[pass={pass_number}]", "rc": 2,
+                "status": "running",
+            })
+        progress.append({
+            "event": "substage", "lane": "bcout", "step": "dc_ch_resi",
+            "stage": "resi[pass=4]", "rc": 0, "status": "done",
+        })
+        (run_dir / "progress.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in progress)
+        )
+        (run_dir / "dc_BLC2_resi_K.txt").write_text(
+            "".join(
+                f"2026-01-01T00:00:0{i}\tBLC2\t0.001\twritten\t\n"
+                for i in range(1, 4)
+            ) + "2026-01-01T00:00:04\tBLC2\t0.004\tconverged\t\n"
+        )
+
+        result = subprocess.run(
+            [sys.executable, str(self.scripts / "ops.py"), "resume", "105",
+             "--lane", "bcout", "--dry"],
+            capture_output=True, text=True, env=self.env, timeout=15,
+            cwd=str(self.root),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn("dc_ch_resi resume evidence valid", result.stdout)
+        self.assertIn("--only reso", result.stdout)
+
     def test_ops_rewind_recovers_only_confirmed_dead_stopped_worker(self):
         run_dir = self.root / "out/calib/run00105"
         lane_dir = run_dir / "lanes/bcout"

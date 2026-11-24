@@ -51,6 +51,47 @@ class ResidualPolicyTests(unittest.TestCase):
             convergence.SETTLED,
         )
 
+    def test_resume_requires_three_writes_and_current_chamber_threshold(self):
+        def rows(lane, written_passes, final_rc=0):
+            events = []
+            for pass_number in range(1, written_passes + 1):
+                events.append({
+                    "event": "substage", "lane": lane, "step": "dc_ch_resi",
+                    "stage": f"resi[pass={pass_number}]", "rc": 2,
+                    "status": "running",
+                })
+            terminal_pass = written_passes + 1
+            events.append({
+                "event": "substage", "lane": lane, "step": "dc_ch_resi",
+                "stage": f"resi[pass={terminal_pass}]", "rc": final_rc,
+                "status": "done" if final_rc == 0 else "stopped",
+            })
+            return events
+
+        good_history = ["2026-01-01T00:00:00\tBLC2\t0.004\tconverged\t"]
+        valid, _ = convergence.residual_resume_validation(
+            rows("bcout", 3), "bcout", "BLC2", good_history,
+        )
+        self.assertTrue(valid)
+
+        insufficient, reason = convergence.residual_resume_validation(
+            rows("bcout", 0), "bcout", "BLC2", good_history,
+        )
+        self.assertFalse(insufficient)
+        self.assertIn("minimum is 3", reason)
+
+        above_threshold, reason = convergence.residual_resume_validation(
+            rows("bcout", 3), "bcout", "BLC2",
+            ["2026-01-01T00:00:00\tBLC2\t0.0063\tconverged\t"],
+        )
+        self.assertFalse(above_threshold)
+        self.assertIn("within 5 um", reason)
+
+        wrong_lane, _ = convergence.residual_resume_validation(
+            rows("bcin", 3), "bcout", "BLC2", good_history,
+        )
+        self.assertFalse(wrong_lane)
+
     def test_fit_environment_preserves_environment_and_marks_pass(self):
         env = iterate_dc_resi.fit_environment("dc_ch_resi", 2)
         self.assertEqual(env["E72_CALIB_STEP"], "dc_ch_resi")
