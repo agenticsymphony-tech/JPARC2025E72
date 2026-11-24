@@ -286,6 +286,52 @@ class DispatchTests(unittest.TestCase):
             time.sleep(0.05)
         self.fail("timed out waiting for step_gate waiter")
 
+    def wait_for_group_status(
+        self, path, *, status, stage, step, timeout_s=5.0,
+    ):
+        """Wait until the separate group ledger catches up with lane state."""
+        deadline = time.time() + timeout_s
+        latest = None
+        while time.time() < deadline:
+            try:
+                latest = json.loads(Path(path).read_text())
+            except (OSError, json.JSONDecodeError):
+                latest = None
+            if (
+                isinstance(latest, dict)
+                and latest.get("status") == status
+                and latest.get("stage") == stage
+                and latest.get("step") == step
+            ):
+                return latest
+            time.sleep(0.02)
+        self.fail(
+            f"group status did not reach {status}/{stage}/{step} within "
+            f"{timeout_s}s; last={latest!r}"
+        )
+
+    def reap_dispatch_worker(self, proc):
+        """Release a held test worker and reap it before temp-tree cleanup."""
+        if proc.poll() is None:
+            state, _path = self.find_held_state(source="step_gate")
+            hold = (state.get("hold") if isinstance(state, dict) else {}) or {}
+            if hold.get("id"):
+                self.dispatch_extra(
+                    "decide", "--action", "continue", "--hold-id",
+                    str(hold["id"]),
+                )
+            try:
+                proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                try:
+                    proc.communicate(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.communicate()
+        else:
+            proc.communicate()
+
     def dispatch_async(self, command):
         return subprocess.Popen(
             [sys.executable, str(self.scripts / "calib_dispatch.py"),
@@ -453,14 +499,25 @@ class DispatchTests(unittest.TestCase):
         group_step = f"  - hodo_hdprm: {{group_config: {str(group_config)!r}}}\n"
         group_step += f"  - hodo_t0: {{group_config: {str(group_config)!r}}}\n"
         proc = self.start_chain_async('pass\n', steps=group_step)
+        self.addCleanup(self.reap_dispatch_worker, proc)
         group_status_path = (
             self.root / "out/calib/hodo_groups/beam_group/status.json"
         )
+
         first_state = self.wait_for_step_gate()
-        group_status = json.loads(group_status_path.read_text())
-        self.assertEqual(group_status["status"], "held")
-        self.assertEqual(group_status["stage"], "hdprm")
-        self.assertEqual(group_status["step"], "hodo_hdprm")
+        self.assertEqual(first_state["step"], "hodo_hdprm")
+        self.assertEqual(
+            first_state["opts"]["group_config"], str(group_config),
+        )
+        group_status = self.wait_for_group_status(
+            group_status_path,
+            status="held", stage="hdprm", step="hodo_hdprm",
+        )
+        self.assertEqual(group_status["representative_run"], 1)
+        self.assertEqual(group_status["name"], "beam_group")
+        self.assertEqual(
+            group_status["config_path"], str(group_config.resolve()),
+        )
 
         first_decision = self.dispatch_extra(
             "decide", "--action", "continue", "--hold-id",
@@ -470,13 +527,15 @@ class DispatchTests(unittest.TestCase):
             first_decision.returncode, 0,
             first_decision.stderr + first_decision.stdout,
         )
-        group_status = json.loads(group_status_path.read_text())
-        self.assertEqual(group_status["status"], "running")
         out, err = proc.communicate(timeout=10)
         self.assertEqual(proc.returncode, 0, err + out)
-        group_status = json.loads(group_status_path.read_text())
-        self.assertEqual(group_status["status"], "awaiting_final_approval")
-        self.assertEqual(group_status["stage"], "t0")
+        final_state = self.read_primary_state()
+        self.assertEqual(final_state["status"], "awaiting_final_approval")
+        self.assertEqual(final_state["step"], "hodo_t0")
+        group_status = self.wait_for_group_status(
+            group_status_path,
+            status="awaiting_final_approval", stage="t0", step="hodo_t0",
+        )
 
     def test_step_gate_holds_after_ok_before_next(self):
         proc = self.start_chain_async('pass\n')
