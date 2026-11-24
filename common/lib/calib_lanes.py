@@ -15,7 +15,7 @@ RUNNING_STATUSES = frozenset({"running"})
 HELD_STATUSES = frozenset({"held"})
 # Legacy alias: treat as "blocks --force restart", not attach/resume.
 BUSY_STATUSES = frozenset({"running", "held"})
-# Coordinator / attach / D5 wait: worker finished its steps (human may still approve).
+# Process-complete states used for lane reuse; these do not grant D5 approval.
 COMPLETE_FOR_DEPS_STATUSES = frozenset({
     "done",
     "awaiting_final_approval",
@@ -87,10 +87,10 @@ def split_steps_by_lane(steps: list) -> dict[str, list]:
 
 #_____________________________________________________________________________
 def lane_complete_for_deps(status: Optional[str]) -> bool:
-    """True when a lane's work is finished for D5 / attach skip / prior_lanes.
+    """True when lane work is complete for attach skip / prior-lane reuse.
 
-    Includes awaiting_final_approval (worker done, human approval pending).
-    Does not treat held/stopped/failed as complete.
+    This does not mean the lane is approved for D5. In particular,
+    awaiting_final_approval must not satisfy the D5 start gate.
     """
     return str(status or "") in COMPLETE_FOR_DEPS_STATUSES
 
@@ -105,13 +105,25 @@ def normalize_status_for_deps(status: Optional[str]) -> str:
 
 
 #_____________________________________________________________________________
-def d5_ready(lane_status: dict[str, str], lane_steps: dict[str, list]) -> bool:
-    """True when d5 may start: every present DC lane finished its work."""
+def d5_ready(
+    lane_status: dict[str, str],
+    lane_steps: dict[str, list],
+    *,
+    automatic: bool = False,
+) -> bool:
+    """Require approval of both DC lanes before d5 starts.
+
+    In explicit automatic mode, a completed DC lane is accepted because that
+    mode intentionally has no human approval step.
+    """
+    del lane_steps  # D5 always depends on both BcOut and BcIn.
     for lane in (LANE_BCOUT, LANE_BCIN):
-        if lane not in lane_steps:
+        status = str(lane_status.get(lane) or "")
+        if status == "approved":
             continue
-        if not lane_complete_for_deps(lane_status.get(lane)):
-            return False
+        if automatic and status == "done":
+            continue
+        return False
     return True
 
 

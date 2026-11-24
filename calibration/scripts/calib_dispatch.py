@@ -2064,37 +2064,36 @@ def spawn_lane_worker(cfg, lane, steps, dry_run) -> subprocess.Popen:
 
 
 #_____________________________________________________________________________
-def wait_external_dc_done(run, session_lane_steps: dict, *, dry_run=False, poll_s=2.0):
-    """Block until bcout/bcin in the session finished work on disk (other processes).
-
-    Used when this process only owns d5 (or needs DC that another terminal runs).
-    Lanes not present in session_lane_steps are ignored.
-    awaiting_final_approval counts as complete for this wait.
-    """
-    need = [
-        lane for lane in (calib_lanes.LANE_BCOUT, calib_lanes.LANE_BCIN)
-        if lane in session_lane_steps
-    ]
-    if not need:
-        return
+def wait_external_dc_done(
+    run, session_lane_steps: dict, *, dry_run=False, poll_s=2.0,
+    automatic=False,
+):
+    """Wait until both external DC lanes are approved before starting d5."""
+    del session_lane_steps  # D5 always depends on both BcOut and BcIn.
+    need = [calib_lanes.LANE_BCOUT, calib_lanes.LANE_BCIN]
     if dry_run:
-        runner.info(f"[dry-run] would wait for DC lanes {need}")
+        runner.info(f"[dry-run] would wait for approved DC lanes {need}")
         return
     runner.info(
-        f"run{int(run):05d}: waiting for external DC lanes {need} before d5"
+        f"run{int(run):05d}: waiting for DC approval {need} before d5"
     )
     while True:
         statuses = collect_lane_statuses(run)
-        if any(statuses.get(lane) == "failed" for lane in need):
-            runner.fail(
-                f"run{int(run):05d}: DC lane failed while waiting for d5: "
-                f"{statuses}"
-            )
-        if all(
-            calib_lanes.lane_complete_for_deps(statuses.get(lane))
+        unapprovable = {"failed", "held", "stopped"}
+        if not automatic:
+            unapprovable.add("done")
+        blockers = {
+            lane: statuses.get(lane)
             for lane in need
-        ):
-            runner.info(f"run{int(run):05d}: DC lanes done: {need}")
+            if statuses.get(lane) in unapprovable
+        }
+        if blockers:
+            runner.fail(
+                f"run{int(run):05d}: DC lane cannot reach approval while "
+                f"waiting for d5: {blockers}"
+            )
+        if calib_lanes.d5_ready(statuses, {}, automatic=automatic):
+            runner.info(f"run{int(run):05d}: both DC lanes approved: {need}")
             return
         time.sleep(float(poll_s))
 
@@ -2110,7 +2109,11 @@ def _coordinator_outcome_for_lane(run, lane, rc):
         return "stopped"
     if disk_status == "failed" or (isinstance(rc, int) and rc != 0):
         return "failed"
-    if calib_lanes.lane_complete_for_deps(disk_status) or lane_st.get("finished"):
+    if disk_status in {"awaiting_final_approval", "approved"}:
+        return disk_status
+    if disk_status == "done":
+        return "done"
+    if lane_st.get("finished"):
         return "done"
     if isinstance(rc, int) and rc == 0:
         # Worker exited OK but left no complete/held marker — treat as done.
@@ -2120,7 +2123,7 @@ def _coordinator_outcome_for_lane(run, lane, rc):
 
 #_____________________________________________________________________________
 def run_lane_coordinator(cfg, dry_run, lane_steps: dict, *, prior_lanes=None):
-    """Parent: run hodo/bcout/bcin in parallel; d5 after both DC lanes done."""
+    """Run Hodo and DC lanes in parallel; start D5 after both DC approvals."""
     if dry_run:
         codes = []
         for lane in calib_lanes.LANE_ORDER:
@@ -2142,15 +2145,13 @@ def run_lane_coordinator(cfg, dry_run, lane_steps: dict, *, prior_lanes=None):
     if isinstance(prior_lanes, dict):
         for lane, lane_st in prior_lanes.items():
             if lane in status and calib_lanes.lane_complete_for_deps(lane_st):
-                status[lane] = "done"
+                status[lane] = str(lane_st)
     procs: dict[str, subprocess.Popen] = {}
     hist = []
 
     def write_parent():
-        # Merge external lane statuses so ops/status sees the full picture.
+        # Keep approval states visible while merging external lane statuses.
         merged = dict(collect_lane_statuses(run))
-        for lane, lane_st in list(merged.items()):
-            merged[lane] = calib_lanes.normalize_status_for_deps(lane_st)
         merged.update(status)
         write_state(
             run,
@@ -2174,7 +2175,7 @@ def run_lane_coordinator(cfg, dry_run, lane_steps: dict, *, prior_lanes=None):
         write_parent()
 
     for lane in calib_lanes.parallel_ready_lanes(lane_steps):
-        if status.get(lane) == "done":
+        if calib_lanes.lane_complete_for_deps(status.get(lane)):
             continue
         start_lane(lane)
 
@@ -2189,6 +2190,9 @@ def run_lane_coordinator(cfg, dry_run, lane_steps: dict, *, prior_lanes=None):
             hist.append({"lane": lane, "rc": rc, "outcome": outcome})
             if outcome == "done":
                 runner.info(f"lane done [{lane}] rc={rc}")
+            elif outcome in {"awaiting_final_approval", "approved"}:
+                runner.info(f"lane {outcome} [{lane}] rc={rc}")
+                write_parent()
             elif outcome in ("held", "stopped"):
                 runner.info(
                     f"lane {outcome} [{lane}] rc={rc}; "
@@ -2223,34 +2227,75 @@ def run_lane_coordinator(cfg, dry_run, lane_steps: dict, *, prior_lanes=None):
                 )
                 sys.exit(rc)
 
+        observed_status = collect_lane_statuses(run)
+        for lane in (calib_lanes.LANE_BCOUT, calib_lanes.LANE_BCIN):
+            if status.get(lane) in {"awaiting_final_approval", "done"}:
+                disk_status = observed_status.get(lane)
+                if disk_status in {
+                    "approved", "awaiting_final_approval", "done",
+                    "held", "stopped", "failed",
+                }:
+                    status[lane] = disk_status
+
+        d5_prerequisite_status = dict(observed_status)
+        d5_prerequisite_status.update(status)
+        for lane in (calib_lanes.LANE_BCOUT, calib_lanes.LANE_BCIN):
+            if status.get(lane) == "approved":
+                d5_prerequisite_status[lane] = "approved"
+            elif lane not in status:
+                d5_prerequisite_status[lane] = observed_status.get(lane)
+
+        d5_is_ready = calib_lanes.d5_ready(
+            d5_prerequisite_status,
+            lane_steps,
+            automatic=bool(cfg.get("auto")),
+        )
         if (
             calib_lanes.LANE_D5 in lane_steps
             and status.get(calib_lanes.LANE_D5) == "pending"
-            and calib_lanes.d5_ready(status, lane_steps)
+            and d5_is_ready
             and calib_lanes.LANE_D5 not in procs
         ):
             if status.get(calib_lanes.LANE_D5) != "done":
                 start_lane(calib_lanes.LANE_D5)
 
         write_parent()
-        if not procs and all(
-            status.get(lane) in calib_lanes.COORD_TERMINAL_STATUSES
-            for lane in lane_steps
-        ):
-            break
-        if not procs and calib_lanes.LANE_D5 in lane_steps \
-                and status.get(calib_lanes.LANE_D5) == "pending" \
-                and not calib_lanes.d5_ready(status, lane_steps):
-            # DC required for d5 but missing/failed/held/stopped — stop.
-            runner.warn(
-                f"run{run:05d}: d5 waiting for DC lanes; "
-                f"status={status}"
+        if not procs:
+            process_finished_statuses = calib_lanes.COORD_TERMINAL_STATUSES | {
+                "awaiting_final_approval", "approved",
+            }
+            all_workers_finished = all(
+                status.get(lane) in process_finished_statuses
+                for lane in lane_steps
             )
-            if all(
-                status.get(lane) != "running"
+            waiting_for_d5_approval = (
+                calib_lanes.LANE_D5 in lane_steps
+                and status.get(calib_lanes.LANE_D5) == "pending"
+                and not d5_is_ready
+            )
+            if all_workers_finished and not waiting_for_d5_approval:
+                break
+
+        if (
+            not procs
+            and calib_lanes.LANE_D5 in lane_steps
+            and status.get(calib_lanes.LANE_D5) == "pending"
+            and not d5_is_ready
+        ):
+            # Keep waiting for human approval; stop only if a DC lane cannot
+            # reach approval in this coordinator run.
+            unapprovable = {"failed", "held", "stopped"}
+            if not cfg.get("auto"):
+                unapprovable.add("done")
+            blockers = {
+                lane: status.get(lane, observed_status.get(lane))
                 for lane in (calib_lanes.LANE_BCOUT, calib_lanes.LANE_BCIN)
-                if lane in lane_steps
-            ):
+                if status.get(lane, observed_status.get(lane)) in unapprovable
+            }
+            if blockers:
+                runner.warn(
+                    f"run{run:05d}: d5 prerequisites blocked: {blockers}"
+                )
                 write_state(
                     run,
                     {
@@ -2262,7 +2307,7 @@ def run_lane_coordinator(cfg, dry_run, lane_steps: dict, *, prior_lanes=None):
                         "rc": runner.EXIT_FAIL,
                         "updated_at": utc_now(),
                         "steps": list(hist),
-                        "reason": "d5 prerequisites not met",
+                        "reason": f"d5 prerequisites blocked: {blockers}",
                         "session": cfg.get("session") or {},
                         "plan": plan_of(cfg),
                     },
@@ -2371,7 +2416,10 @@ def do_attach(cfg, dry_run, want_lanes=None):
             if lane in full_lanes and lane not in to_run
         }
         if wait_map:
-            wait_external_dc_done(run, wait_map, dry_run=dry_run)
+            wait_external_dc_done(
+                run, wait_map, dry_run=dry_run,
+                automatic=bool(cfg.get("auto")),
+            )
 
     prior = {
         lane: "done"

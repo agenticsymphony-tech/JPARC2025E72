@@ -30,9 +30,12 @@ class CalibLanesTests(unittest.TestCase):
             self.lanes.parallel_ready_lanes(split),
             ["hodo", "bcout", "bcin"],
         )
-        status = {"hodo": "running", "bcout": "done", "bcin": "pending", "d5": "pending"}
+        status = {
+            "hodo": "running", "bcout": "awaiting_final_approval",
+            "bcin": "approved", "d5": "pending",
+        }
         self.assertFalse(self.lanes.d5_ready(status, split))
-        status["bcin"] = "done"
+        status["bcout"] = "approved"
         self.assertTrue(self.lanes.d5_ready(status, split))
 
     def test_hodo_bcin_only(self):
@@ -40,8 +43,8 @@ class CalibLanesTests(unittest.TestCase):
             ["hodo", {"dc_chamber": {"bcin": True}}],
         )
         self.assertEqual(set(split), {"hodo", "bcin"})
-        self.assertTrue(
-            self.lanes.d5_ready({"hodo": "running", "bcin": "done"}, split),
+        self.assertFalse(
+            self.lanes.d5_ready({"hodo": "running", "bcin": "approved"}, split),
         )
 
     def test_busy_and_overlap(self):
@@ -99,13 +102,29 @@ class CalibLanesTests(unittest.TestCase):
         split = self.lanes.split_steps_by_lane(
             ["dc_t0", {"dc_t0": {"bcin": True}}, "d5_align"],
         )
-        self.assertTrue(
+        self.assertFalse(
             self.lanes.d5_ready(
                 {
                     "bcout": "awaiting_final_approval",
-                    "bcin": "done",
+                    "bcin": "approved",
                 },
                 split,
+            ),
+        )
+        self.assertTrue(
+            self.lanes.d5_ready(
+                {"bcout": "approved", "bcin": "approved"}, split,
+            ),
+        )
+        self.assertTrue(
+            self.lanes.d5_ready(
+                {"bcout": "done", "bcin": "done"}, split,
+                automatic=True,
+            ),
+        )
+        self.assertFalse(
+            self.lanes.d5_ready(
+                {"bcout": "done", "bcin": "done"}, split,
             ),
         )
         self.assertEqual(

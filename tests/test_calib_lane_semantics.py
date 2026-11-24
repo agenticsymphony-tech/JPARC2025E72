@@ -76,30 +76,105 @@ class LaneSemanticsTests(unittest.TestCase):
         to_run = _args[2]
         self.assertEqual(list(to_run), ["hodo"])
 
-    def test_wait_external_accepts_awaiting(self):
+    def test_wait_external_requires_both_approvals(self):
         run = 12
         self.cd.write_state(run, {
             "status": "running",
             "mode": "lane_coordinator",
             "lanes": {"bcin": "done", "bcout": "done"},
         }, lane="")
-        self._write_lane(run, "bcin", {
-            "status": "awaiting_final_approval",
-            "finished": True,
+        for lane in ("bcin", "bcout"):
+            self._write_lane(run, lane, {
+                "status": "awaiting_final_approval",
+                "finished": True,
+                "run": run,
+            })
+
+        poll_count = 0
+
+        def approve_one_lane(_seconds):
+            nonlocal poll_count
+            poll_count += 1
+            lane = "bcout" if poll_count == 1 else "bcin"
+            self._write_lane(run, lane, {
+                "status": "approved",
+                "finished": True,
+                "run": run,
+            })
+
+        with mock.patch.object(self.cd.time, "sleep", side_effect=approve_one_lane):
+            self.cd.wait_external_dc_done(
+                run,
+                {"bcin": ["dc_t0"], "bcout": ["dc_t0"]},
+                dry_run=False,
+                poll_s=0.01,
+            )
+        self.assertEqual(poll_count, 2)
+
+    def test_coordinator_starts_d5_only_after_both_approvals(self):
+        run = 18
+        cfg = {
             "run": run,
-        })
-        self._write_lane(run, "bcout", {
-            "status": "awaiting_final_approval",
-            "finished": True,
-            "run": run,
-        })
-        # Would hang forever before the fix; should return immediately.
-        self.cd.wait_external_dc_done(
-            run,
-            {"bcin": ["dc_t0"], "bcout": ["dc_t0"]},
-            dry_run=False,
-            poll_s=0.01,
-        )
+            "steps": ["dc_t0", {"dc_t0": {"bcin": True}}, "d5_align"],
+            "session": {},
+            "kaon": True,
+            "local": True,
+            "auto": False,
+            "force": False,
+            "max_iter": 10,
+        }
+        lane_steps = {
+            "bcout": ["dc_t0"],
+            "bcin": [{"dc_t0": {"bcin": True}}],
+            "d5": ["d5_align"],
+        }
+        spawned = []
+
+        class FakeProc:
+            def poll(self):
+                return 0
+
+            def wait(self, timeout=None):
+                return 0
+
+            def terminate(self):
+                return None
+
+        def fake_spawn(_cfg, lane, _steps, _dry_run):
+            spawned.append(lane)
+            self._write_lane(run, lane, {
+                "status": "awaiting_final_approval",
+                "finished": True,
+                "run": run,
+            })
+            if lane == "d5":
+                statuses = self.cd.collect_lane_statuses(run)
+                self.assertEqual(statuses.get("bcout"), "approved")
+                self.assertEqual(statuses.get("bcin"), "approved")
+            return FakeProc()
+
+        poll_count = 0
+
+        def approve_lanes(_seconds):
+            nonlocal poll_count
+            poll_count += 1
+            if poll_count == 1:
+                self._write_lane(run, "bcout", {
+                    "status": "approved", "finished": True, "run": run,
+                })
+            elif poll_count == 2:
+                self._write_lane(run, "bcin", {
+                    "status": "approved", "finished": True, "run": run,
+                })
+
+        with mock.patch.object(self.cd, "spawn_lane_worker", side_effect=fake_spawn), \
+             mock.patch.object(self.cd.time, "sleep", side_effect=approve_lanes), \
+             mock.patch.object(self.cd, "mark_awaiting_final"):
+            with self.assertRaises(SystemExit) as caught:
+                self.cd.run_lane_coordinator(cfg, False, lane_steps)
+        self.assertEqual(caught.exception.code, 0)
+        self.assertEqual(spawned, ["bcout", "bcin", "d5"])
+        self.assertGreaterEqual(poll_count, 2)
 
     def test_coordinator_outcome_stop_held_not_done(self):
         run = 13
