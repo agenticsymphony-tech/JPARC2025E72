@@ -43,7 +43,7 @@ from pathlib import Path
 import yaml
 
 sys.path.append(str(Path(__file__).resolve().parents[2]))
-from common.lib import calib_approval, calib_lanes, config, runner  # noqa: E402
+from common.lib import calib_approval, calib_lanes, calib_yaml_io, config, runner  # noqa: E402
 from common.lib.calib_state_io import locked_path, write_json  # noqa: E402
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -275,7 +275,10 @@ def load_config(path):
         path = (Path.cwd() / path).resolve()
     if not path.is_file():
         runner.fail(f"config not found: {path}")
-    doc = yaml.safe_load(path.read_text())
+    try:
+        doc = calib_yaml_io.read_yaml_retry(path, require_mapping=True)
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        runner.fail(f"cannot read config YAML: {path}: {exc}")
     if not isinstance(doc, dict):
         runner.fail(f"config must be a mapping: {path}")
     unknown = sorted(set(doc) - KNOWN_TOP_KEYS)
@@ -1994,11 +1997,7 @@ def dump_lane_session(cfg, lane, steps) -> Path:
             doc[key] = val
     if cfg.get("momentum_gev_c") is not None and "momentum_gev_c" not in doc:
         doc["momentum_gev_c"] = cfg["momentum_gev_c"]
-    path.write_text(
-        yaml.safe_dump(doc, sort_keys=False, allow_unicode=True),
-        encoding="utf-8",
-    )
-    return path
+    return calib_yaml_io.write_yaml_atomic(path, doc)
 
 
 #_____________________________________________________________________________

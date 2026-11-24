@@ -14,9 +14,7 @@ Beam momentum comes from myanalysis beam_run_condition.yml and optional UserPara
 --write-table upserts myanalysis table only (not analyzer BeamRunCondition.cc).
 calib_particle is the calibration window and is never used as beam particle.
 """
-import os
 import sys
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -24,7 +22,7 @@ import yaml
 
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 from common.lib import beam_run_condition as brc  # noqa: E402
-from common.lib import config, runner  # noqa: E402
+from common.lib import calib_yaml_io, config, runner  # noqa: E402
 
 # Compat for old session YAML / calib_session init; new flows use stage flags.
 TARGETS = ("hodo", "chamber", "both", "custom")
@@ -229,31 +227,7 @@ def merge_session_steps(
 
 #_____________________________________________________________________________
 def write_session(path, doc):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    existing_mode = None
-    try:
-        existing_mode = path.stat().st_mode & 0o777
-    except OSError:
-        pass
-    staged = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent,
-            prefix=f".{path.name}.", delete=False,
-        ) as stream:
-            staged = Path(stream.name)
-            yaml.safe_dump(doc, stream, sort_keys=False, default_flow_style=False)
-            stream.flush()
-            os.fsync(stream.fileno())
-        if existing_mode is not None:
-            staged.chmod(existing_mode)
-        os.replace(staged, path)
-    finally:
-        if staged is not None and staged.exists():
-            staged.unlink()
-    return path
-
+    return calib_yaml_io.write_yaml_atomic(path, doc)
 
 #_____________________________________________________________________________
 def load_session_file(path):
@@ -262,7 +236,10 @@ def load_session_file(path):
         path = (Path.cwd() / path).resolve()
     if not path.is_file():
         runner.fail(f"session not found: {path}")
-    doc = yaml.safe_load(path.read_text())
+    try:
+        doc = calib_yaml_io.read_yaml_retry(path, require_mapping=True)
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        runner.fail(f"cannot read session YAML: {path}: {exc}")
     if not isinstance(doc, dict):
         runner.fail(f"session must be a mapping: {path}")
     return path, doc
@@ -505,7 +482,12 @@ def do_show(target):
         path = session_path(run)
         if not path.is_file():
             runner.fail(f"session not found: {path}")
-        doc = yaml.safe_load(path.read_text())
+        try:
+            doc = calib_yaml_io.read_yaml_retry(path, require_mapping=True)
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+            runner.fail(f"cannot read session YAML: {path}: {exc}")
+        if not isinstance(doc, dict):
+            runner.fail(f"session must be a mapping: {path}")
     runner.info(f"session {path}")
     print(yaml.safe_dump(doc, sort_keys=False, default_flow_style=False))
     sys.exit(runner.EXIT_OK)
