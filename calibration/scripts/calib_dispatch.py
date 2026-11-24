@@ -1081,22 +1081,62 @@ def do_stop(cfg, *, lane=None):
             st = read_state(cfg["run"], lane=lane)
             if st is None:
                 runner.fail(f"run{cfg['run']:05d}: lane [{lane}] not started")
-            if st.get("status") != "running":
+            if st.get("status") == "held":
+                hold = st.get("hold") if isinstance(st.get("hold"), dict) else {}
+                if hold.get("source") not in ("step_gate", "exit_check"):
+                    runner.fail(
+                        f"run{cfg['run']:05d}: lane [{lane}] is held outside "
+                        "a stoppable step gate"
+                    )
+                hold = dict(hold)
+                hold.update({
+                    "decision": "stop",
+                    "decided_at": utc_now(),
+                    "user_id": "ops.py stop",
+                })
+                st.update({
+                    "status": "stopped",
+                    "hold": hold,
+                    "stop_requested": False,
+                    "hold_requested": False,
+                    "updated_at": utc_now(),
+                })
+                write_state(cfg["run"], st, lane=lane)
+                append_hold_journal(cfg["run"], {
+                    "event": "stop_held_lane",
+                    "action": "stop",
+                    "note": "ops.py stop normalized held lane to stopped",
+                    "source": hold.get("source"),
+                    "reason": hold.get("reason"),
+                    "step": hold.get("step"),
+                    "index": hold.get("index"),
+                    "rc": hold.get("rc"),
+                    "at": hold["decided_at"],
+                    "lane": lane,
+                    "hold_id": hold.get("id"),
+                    "user_id": "ops.py stop",
+                })
+                stopped_held = True
+            elif st.get("status") != "running":
                 runner.warn(
                     f"run{cfg['run']:05d}: lane [{lane}] is {st.get('status')!r}; "
                     "no stop request was needed"
                 )
                 sys.exit(runner.EXIT_OK)
-            st["stop_requested"] = True
-            st["updated_at"] = utc_now()
-            write_state(cfg["run"], st, lane=lane)
+            else:
+                st["stop_requested"] = True
+                st["updated_at"] = utc_now()
+                write_state(cfg["run"], st, lane=lane)
+                stopped_held = False
         previous_lane = os.environ.get(calib_lanes.LANE_ENV)
         os.environ[calib_lanes.LANE_ENV] = lane
         try:
             append_progress(
-                cfg["run"], "stop_requested", step=st.get("step"),
-                index=st.get("index"), rc=st.get("rc"),
-                status="running", stage="lane-specific stop request",
+                cfg["run"], "stopped" if stopped_held else "stop_requested",
+                step=st.get("step"), index=st.get("index"), rc=st.get("rc"),
+                status="stopped" if stopped_held else "running",
+                stage=("held lane normalized to stopped" if stopped_held
+                       else "lane-specific stop request"),
             )
         finally:
             if previous_lane is None:
@@ -1104,8 +1144,10 @@ def do_stop(cfg, *, lane=None):
             else:
                 os.environ[calib_lanes.LANE_ENV] = previous_lane
         runner.info(
-            f"run{cfg['run']:05d}: stop requested for lane [{lane}] "
-            "(honored after current step)"
+            f"run{cfg['run']:05d}: "
+            + (f"held lane [{lane}] marked stopped"
+               if stopped_held else
+               f"stop requested for lane [{lane}] (honored after current step)")
         )
         sys.exit(runner.EXIT_OK)
 

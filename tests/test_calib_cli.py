@@ -598,6 +598,47 @@ class CalibCliHelpersTests(unittest.TestCase):
         self.assertFalse(json.loads(bcin.read_text()).get("stop_requested", False))
         self.assertEqual(json.loads(bcin.read_text())["status"], "running")
 
+    def test_ops_stop_normalizes_held_lane_and_records_decision(self):
+        run_dir = self.root / "out/calib/run00105"
+        lane_dir = run_dir / "lanes/bcout"
+        lane_dir.mkdir(parents=True)
+        (run_dir / "calib_session.yml").write_text(
+            "run: 105\nsteps:\n  - dc_ch_resi\n"
+        )
+        lane_state = lane_dir / "calib_dispatch_state.json"
+        lane_state.write_text(json.dumps({
+            "run": 105,
+            "status": "held",
+            "step": "dc_ch_resi",
+            "index": 2,
+            "hold_requested": True,
+            "stop_requested": True,
+            "hold": {
+                "source": "step_gate",
+                "reason": "review required",
+                "step": "dc_ch_resi",
+                "index": 2,
+                "rc": 3,
+                "id": "heldstop001",
+                "decision": None,
+            },
+        }))
+        result = subprocess.run(
+            [sys.executable, str(self.scripts / "ops.py"), "stop", "105",
+             "--lane", "bcout"],
+            capture_output=True, text=True, env=self.env, timeout=15,
+            cwd=str(self.root),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        state = json.loads(lane_state.read_text())
+        self.assertEqual(state["status"], "stopped")
+        self.assertEqual(state["hold"]["decision"], "stop")
+        self.assertFalse(state["hold_requested"])
+        self.assertFalse(state["stop_requested"])
+        journal = (run_dir / "hold_journal.jsonl").read_text()
+        self.assertIn('"event": "stop_held_lane"', journal)
+        self.assertIn('"hold_id": "heldstop001"', journal)
+
     def test_ops_rewind_refuses_when_another_lane_is_live(self):
         run_dir = self.root / "out/calib/run00105"
         lane_dir = run_dir / "lanes/bcin"
