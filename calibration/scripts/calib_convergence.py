@@ -42,6 +42,7 @@ EXIT_CODE = {
 
 RESI_CONV_MM_BY_BLC = {"BLC1": 0.005, "BLC2": 0.005}
 DC_CH_RESI_MIN_WRITES = 3
+RESIDUAL_MINIMUM_WRITE_STEPS = frozenset({"dc_ch_resi", "d5_align"})
 
 
 #_____________________________________________________________________________
@@ -60,7 +61,7 @@ def residual_minimum_write_required(step, pass_number):
         pass_number = int(pass_number)
     except (TypeError, ValueError):
         return False
-    return (str(step) == "dc_ch_resi"
+    return (str(step) in RESIDUAL_MINIMUM_WRITE_STEPS
             and 1 <= pass_number <= DC_CH_RESI_MIN_WRITES)
 
 

@@ -19,34 +19,33 @@ class ResidualPolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             convergence.residual_threshold_mm("BLC3")
 
-    def test_only_first_three_dc_ch_resi_passes_are_forced_to_write(self):
-        for pass_number in (1, 2, 3):
-            with self.subTest(pass_number=pass_number):
-                self.assertTrue(
-                    convergence.residual_minimum_write_required(
-                        "dc_ch_resi", pass_number,
+    def test_first_three_residual_passes_are_forced_to_write_for_dc_and_d5(self):
+        for step in ("dc_ch_resi", "d5_align"):
+            for pass_number in (1, 2, 3):
+                with self.subTest(step=step, pass_number=pass_number):
+                    self.assertTrue(
+                        convergence.residual_minimum_write_required(step, pass_number)
                     )
-                )
-        self.assertFalse(convergence.residual_minimum_write_required("dc_ch_resi", 4))
+                    self.assertEqual(
+                        convergence.enforce_residual_minimum_writes(
+                            convergence.CONVERGED, step, pass_number,
+                        ),
+                        convergence.WRITTEN,
+                    )
+            self.assertFalse(
+                convergence.residual_minimum_write_required(step, 4)
+            )
+            self.assertEqual(
+                convergence.enforce_residual_minimum_writes(
+                    convergence.CONVERGED, step, 4,
+                ),
+                convergence.CONVERGED,
+            )
         self.assertFalse(convergence.residual_minimum_write_required("dc_chamber", 1))
         self.assertFalse(convergence.residual_minimum_write_required("dc_resi", 1))
-        for pass_number in (1, 2, 3):
-            with self.subTest(forced_pass=pass_number):
-                self.assertEqual(
-                    convergence.enforce_residual_minimum_writes(
-                        convergence.CONVERGED, "dc_ch_resi", pass_number,
-                    ),
-                    convergence.WRITTEN,
-                )
         self.assertEqual(
             convergence.enforce_residual_minimum_writes(
-                convergence.CONVERGED, "dc_ch_resi", 4,
-            ),
-            convergence.CONVERGED,
-        )
-        self.assertEqual(
-            convergence.enforce_residual_minimum_writes(
-                convergence.SETTLED, "dc_ch_resi", 1,
+                convergence.SETTLED, "d5_align", 1,
             ),
             convergence.SETTLED,
         )

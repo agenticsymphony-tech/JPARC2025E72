@@ -109,6 +109,14 @@ class D5IterationQaTests(unittest.TestCase):
         self.assertEqual(fit.call_count, 3)
         self.assertEqual(decode.call_count, 2)
         self.assertTrue(all(call.kwargs["local"] for call in decode.call_args_list))
+        self.assertEqual(
+            [call.kwargs["env"]["E72_CALIB_STEP"] for call in fit.call_args_list],
+            ["d5_align", "d5_align", "d5_align"],
+        )
+        self.assertEqual(
+            [call.kwargs["env"]["E72_CALIB_RESIDUAL_PASS"] for call in fit.call_args_list],
+            ["1", "2", "3"],
+        )
 
     def test_bcin_reaching_limit_requires_review(self):
         from types import SimpleNamespace
