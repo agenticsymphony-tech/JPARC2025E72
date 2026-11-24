@@ -111,6 +111,35 @@ class LaneSemanticsTests(unittest.TestCase):
             )
         self.assertEqual(poll_count, 2)
 
+    def test_direct_d5_worker_requires_both_dc_approvals(self):
+        run = 19
+        self._write_lane(run, "bcout", {
+            "status": "awaiting_final_approval", "finished": True, "run": run,
+        })
+        self._write_lane(run, "bcin", {
+            "status": "approved", "finished": True, "run": run,
+        })
+        cfg = {
+            "run": run, "steps": ["d5_align"], "session": {},
+            "auto": False, "kaon": True, "force": False,
+            "local": True, "max_iter": 10,
+        }
+
+        with mock.patch.object(self.cd.calib_lanes, "active_lane", return_value="d5"):
+            with self.assertRaises(SystemExit) as caught:
+                self.cd.run_steps(cfg, False, 0, [], "direct D5 worker")
+        self.assertNotEqual(caught.exception.code, 0)
+
+        self._write_lane(run, "bcout", {
+            "status": "approved", "finished": True, "run": run,
+        })
+        with mock.patch.object(self.cd.calib_lanes, "active_lane", return_value="d5"), \
+             mock.patch.object(self.cd.runner, "sh", return_value=(0, "")), \
+             mock.patch.object(self.cd, "mark_awaiting_final"):
+            with self.assertRaises(SystemExit) as caught:
+                self.cd.run_steps(cfg, False, 0, [], "direct D5 worker")
+        self.assertEqual(caught.exception.code, 0)
+
     def test_coordinator_starts_d5_only_after_both_approvals(self):
         run = 18
         cfg = {

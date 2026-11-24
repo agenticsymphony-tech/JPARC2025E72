@@ -1667,6 +1667,19 @@ def resume_start_index(st):
 #_____________________________________________________________________________
 def run_steps(cfg, dry_run, start_index, steps_hist, label):
     """Run cfg steps from start_index; exit via sys.exit."""
+    if not dry_run and calib_lanes.active_lane() == calib_lanes.LANE_D5:
+        dc_statuses = collect_lane_statuses(int(cfg["run"]))
+        if not calib_lanes.d5_ready(
+            dc_statuses, {}, automatic=bool(cfg.get("auto")),
+        ):
+            required = {
+                lane: dc_statuses.get(lane)
+                for lane in (calib_lanes.LANE_BCOUT, calib_lanes.LANE_BCIN)
+            }
+            runner.fail(
+                f"run{int(cfg['run']):05d}: D5 lane cannot start before both "
+                f"BcOut and BcIn final approvals; current statuses: {required}"
+            )
     session = cfg.get("session")
     plan = plan_of(cfg)
     n_steps = len(cfg["steps"])
