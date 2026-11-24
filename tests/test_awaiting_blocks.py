@@ -83,6 +83,43 @@ class AwaitingBlocksTests(unittest.TestCase):
         self.assertIn("run00042 BcIn DC 分解能補正", update.call_args.args[2])
         self.assertIsNotNone(update.call_args.kwargs["blocks"])
 
+    def test_missing_final_pdf_is_resent_from_sealed_manifest(self):
+        from common.lib import qa_delivery, slack_notify
+
+        pdf_index = {
+            "pdfs": [{
+                "name": "run00042_BLC1_DRIFT_K.pdf",
+                "exec_id": "exec-1",
+                "sha": "pdf-sha-1",
+            }],
+        }
+        uploaded = {"posts": {}}
+
+        def load_state(_run):
+            return {"posts": {}} if not upload_calls else uploaded
+
+        upload_calls = []
+        manifest = {"exec_id": "exec-1"}
+
+        def fake_post(_run, _manifest, _paths):
+            upload_calls.append(True)
+            uploaded["posts"]["drift|K|run00042_BLC1_DRIFT_K.pdf"] = {
+                "pdf": "run00042_BLC1_DRIFT_K.pdf",
+                "exec_id": "exec-1",
+                "pdf_sha": "pdf-sha-1",
+            }
+            return True, "uploaded"
+
+        with mock.patch.object(slack_notify, "load_state", side_effect=load_state), \
+             mock.patch.object(qa_delivery, "manifest_for_resend", return_value=(True, "ok", manifest, [Path("sealed.pdf")])), \
+             mock.patch.object(qa_delivery, "post_sealed_qa", side_effect=fake_post) as post:
+            missing = self.approval.ensure_slack_qa_deliveries(
+                42, {}, pdf_index=pdf_index,
+            )
+        self.assertEqual(missing, [])
+        self.assertEqual(upload_calls, [True])
+        post.assert_called_once_with(42, manifest, [Path("sealed.pdf")])
+
     def test_missing_final_pdf_suppresses_approval_buttons(self):
         from common.lib import final_qa_index, slack_notify
 

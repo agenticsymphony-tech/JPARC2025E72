@@ -1412,6 +1412,46 @@ def missing_slack_qa_deliveries(
 
 
 #_____________________________________________________________________________
+def ensure_slack_qa_deliveries(
+    run: int,
+    subject: dict[str, Any],
+    *,
+    pdf_index: dict[str, Any] | None = None,
+) -> list[str]:
+    """Retry missing sealed QA uploads, then return any still unconfirmed."""
+    from . import final_qa_index
+
+    index = pdf_index or final_qa_index.index_from_subject(int(run), subject)
+    missing = missing_slack_qa_deliveries(
+        int(run), subject, pdf_index=index,
+    )
+    if not missing:
+        return []
+
+    missing_names = set(missing)
+    exec_ids = {
+        str(item.get("exec_id") or "")
+        for item in index.get("pdfs") or []
+        if str(item.get("name") or "") in missing_names
+        and item.get("exec_id")
+    }
+    if not exec_ids:
+        return missing
+
+    from . import qa_delivery
+    for exec_id in sorted(exec_ids):
+        ok, _message, manifest, paths = qa_delivery.manifest_for_resend(
+            int(run), exec_id,
+        )
+        if ok and manifest is not None:
+            qa_delivery.post_sealed_qa(int(run), manifest, paths)
+
+    return missing_slack_qa_deliveries(
+        int(run), subject, pdf_index=index,
+    )
+
+
+#_____________________________________________________________________________
 def notify_awaiting_slack(
     run: int,
     sha: str,
@@ -1426,7 +1466,7 @@ def notify_awaiting_slack(
         subject = build_subject(int(run), st)
         pdf_index = final_qa_index.index_from_subject(int(run), subject)
         n_pdf = pdf_index.get("n_pdf", 0)
-        missing_delivery = missing_slack_qa_deliveries(
+        missing_delivery = ensure_slack_qa_deliveries(
             int(run), subject, pdf_index=pdf_index,
         )
     else:
