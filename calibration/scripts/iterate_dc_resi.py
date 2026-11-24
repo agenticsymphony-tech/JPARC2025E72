@@ -23,6 +23,7 @@ from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 from common.lib import config, decode_run, input_check, runner  # noqa: E402
+from common.lib.dcgeo_calibration_lock import serialized  # noqa: E402
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 RUN_DCPRM = SCRIPT_DIR / "run_dcprm.py"
@@ -133,6 +134,7 @@ def fit_environment(dispatch_step, pass_number):
 
 
 #_____________________________________________________________________________
+@serialized
 def run_fit_loop(
     run, mode, bcin, kaon, force, max_iter, runlist, dry_run,
     separate=False, do_preflight=True, label=None, local=False,

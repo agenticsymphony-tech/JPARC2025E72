@@ -19,6 +19,7 @@ sys.path.append(str(SCRIPT_DIR.parents[1]))
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from common.lib import calib_runlist, config, decode_run, runner  # noqa: E402
+from common.lib.dcgeo_calibration_lock import lock_run  # noqa: E402
 import iterate_dc_resi as dc_fit  # noqa: E402
 
 RUN_DCPRM = SCRIPT_DIR / "run_dcprm.py"
@@ -132,37 +133,41 @@ def main():
     runner.info("chain includes create_runlist per stage")
 
     def do_t0():
-        prepare_stage(
-            a.run, a.bcin, a.kaon, "tdc", local=a.local, dry_run=a.dry_run,
-        )
-        return run_oneshot(a.run, "t0", a.bcin, a.kaon, a.force, a.dry_run)
+        with lock_run(a.run):
+            prepare_stage(
+                a.run, a.bcin, a.kaon, "tdc", local=a.local, dry_run=a.dry_run,
+            )
+            return run_oneshot(a.run, "t0", a.bcin, a.kaon, a.force, a.dry_run)
 
     def do_drift():
-        prepare_stage(
-            a.run, a.bcin, a.kaon, "drift", local=a.local, dry_run=a.dry_run,
-        )
-        return run_oneshot(a.run, "drift", a.bcin, a.kaon, a.force, a.dry_run)
+        with lock_run(a.run):
+            prepare_stage(
+                a.run, a.bcin, a.kaon, "drift", local=a.local, dry_run=a.dry_run,
+            )
+            return run_oneshot(a.run, "drift", a.bcin, a.kaon, a.force, a.dry_run)
 
     def do_resi():
-        runlist = prepare_stage(
-            a.run, a.bcin, a.kaon, "resi", local=a.local, dry_run=a.dry_run,
-        )
-        return dc_fit.run_fit_loop(
-            a.run, "resi", a.bcin, a.kaon, a.force, a.max_iter, runlist, a.dry_run,
-            separate=False, do_preflight=False, label="iterate_dc_chamber/resi",
-            local=a.local,
-            dispatch_step="dc_ch_resi" if a.only == "resi" else "dc_chamber",
-        )
+        with lock_run(a.run):
+            runlist = prepare_stage(
+                a.run, a.bcin, a.kaon, "resi", local=a.local, dry_run=a.dry_run,
+            )
+            return dc_fit.run_fit_loop(
+                a.run, "resi", a.bcin, a.kaon, a.force, a.max_iter, runlist, a.dry_run,
+                separate=False, do_preflight=False, label="iterate_dc_chamber/resi",
+                local=a.local,
+                dispatch_step="dc_ch_resi" if a.only == "resi" else "dc_chamber",
+            )
 
     def do_reso():
-        runlist = prepare_stage(
-            a.run, a.bcin, a.kaon, "resi", local=a.local, dry_run=a.dry_run,
-        )
-        return dc_fit.run_fit_loop(
-            a.run, "reso", a.bcin, a.kaon, a.force, a.max_iter, runlist, a.dry_run,
-            separate=a.separate, do_preflight=False, label="iterate_dc_chamber/reso",
-            local=a.local, dispatch_step="dc_chamber",
-        )
+        with lock_run(a.run):
+            runlist = prepare_stage(
+                a.run, a.bcin, a.kaon, "resi", local=a.local, dry_run=a.dry_run,
+            )
+            return dc_fit.run_fit_loop(
+                a.run, "reso", a.bcin, a.kaon, a.force, a.max_iter, runlist, a.dry_run,
+                separate=a.separate, do_preflight=False, label="iterate_dc_chamber/reso",
+                local=a.local, dispatch_step="dc_chamber",
+            )
 
     if a.only is not None:
         runners = {

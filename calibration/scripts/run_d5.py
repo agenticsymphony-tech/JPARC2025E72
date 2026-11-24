@@ -38,6 +38,7 @@ from pathlib import Path
 from termcolor import colored
 
 sys.path.append(str(Path(__file__).resolve().parents[2]))
+from common.lib.dcgeo_calibration_lock import lock_runs  # noqa: E402
 from common.lib import (  # noqa: E402
     calib_anomaly,
     config,
@@ -571,7 +572,8 @@ def main():
     parser.add_argument("--factor", type=float, default=1000.0, help="ref: BLC1 Res multiplier (default 1000)")
     parser.add_argument("--tol", type=float, default=0.01, help="pos: convergence tolerance [mm] (default 0.01)")
     args = parser.parse_args()
-    {"ref": do_ref, "pos": do_pos}[args.mode](args, runner.suffix_of(args))
+    with lock_runs(args.runs):
+        {"ref": do_ref, "pos": do_pos}[args.mode](args, runner.suffix_of(args))
 
 
 if __name__ == "__main__":

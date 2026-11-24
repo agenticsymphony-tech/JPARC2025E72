@@ -18,6 +18,7 @@ from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 from common.lib import calib_runlist, config, decode_run, runner  # noqa: E402
+from common.lib.dcgeo_calibration_lock import lock_run  # noqa: E402
 import iterate_dc_resi  # noqa: E402
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -292,7 +293,7 @@ def main():
                  runner.EXIT_CHECK, runner.EXIT_SKIP)
     last_rc = runner.EXIT_CHECK
 
-    def one_pass(i, *, max_pass):
+    def one_pass_unlocked(i, *, max_pass):
         nonlocal last_rc
         runner.step(f"iterate_d5_align pass {i}/{max_pass}")
 
@@ -349,6 +350,10 @@ def main():
             a.run, "d5_align", f"bcin_resi[pass={i}]",
             rc=rc_resi, status=status_resi,
         )
+
+    def one_pass(i, *, max_pass):
+        with lock_run(a.run):
+            return one_pass_unlocked(i, max_pass=max_pass)
 
     if a.only_pass is not None:
         one_pass(a.only_pass, max_pass=max(a.max_iter, a.only_pass))

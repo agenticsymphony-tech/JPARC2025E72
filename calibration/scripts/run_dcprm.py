@@ -19,6 +19,7 @@ from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 from common.lib.param import exclusive_param_lock  # noqa: E402
+from common.lib.dcgeo_calibration_lock import lock_runs  # noqa: E402
 from common.lib import (  # noqa: E402
     calib_approval,
     calib_auto,
@@ -212,7 +213,10 @@ def main():
     suffix = runner.suffix_of(args)
     runner.info(f"mode {args.mode}, suffix {suffix}, " + ("BcIn+BcOut" if args.all else chamber(args))
                 + (", --debug (no param written)" if args.debug else ""))
-    codes = {run: MODES[args.mode](run, suffix, args) for run in args.runs}
+    codes = {}
+    for run in args.runs:
+        with lock_runs((run,)):
+            codes[run] = MODES[args.mode](run, suffix, args)
     runner.info(f"done: {args.mode}; exit code per run {codes}")
     sys.exit(runner.worst(codes.values()))
 
