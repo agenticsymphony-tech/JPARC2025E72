@@ -56,8 +56,23 @@ class AwaitingBlocksTests(unittest.TestCase):
         state = {"step": "dc_reso", "opts": {"bcin": True}}
         key = "awaiting_final_approval:12345678"
         previous = {"failures": {key: {"text": "old pending text", "ts": "123.456"}}}
+        pdf_index = {
+            "n_pdf": 1,
+            "pdfs": [{
+                "name": "run00042_BLC1_DRIFT_K.pdf",
+                "exec_id": "exec-1",
+                "sha": "pdf-sha-1",
+            }],
+        }
+        previous["posts"] = {
+            "drift|K|run00042_BLC1_DRIFT_K.pdf": {
+                "pdf": "run00042_BLC1_DRIFT_K.pdf",
+                "exec_id": "exec-1",
+                "pdf_sha": "pdf-sha-1",
+            },
+        }
         with mock.patch.object(slack_notify, "load_state", return_value=previous), \
-             mock.patch.object(final_qa_index, "index_from_subject", return_value={"n_pdf": 2}), \
+             mock.patch.object(final_qa_index, "index_from_subject", return_value=pdf_index), \
              mock.patch.object(slack_notify, "try_update_failure_message", return_value=(True, "updated")) as update, \
              mock.patch.object(slack_notify, "try_notify_failure") as post:
             ok, message = self.approval.notify_awaiting_slack(42, "12345678abcdef", state)
@@ -66,6 +81,38 @@ class AwaitingBlocksTests(unittest.TestCase):
         update.assert_called_once()
         post.assert_not_called()
         self.assertIn("run00042 BcIn DC 分解能補正", update.call_args.args[2])
+        self.assertIsNotNone(update.call_args.kwargs["blocks"])
+
+    def test_missing_final_pdf_suppresses_approval_buttons(self):
+        from common.lib import final_qa_index, slack_notify
+
+        state = {"step": "dc_reso", "opts": {"bcin": True}}
+        pdf_index = {
+            "n_pdf": 1,
+            "pdfs": [{
+                "name": "run00042_BLC1_DRIFT_K.pdf",
+                "exec_id": "exec-1",
+                "sha": "pdf-sha-1",
+            }],
+        }
+        sent = []
+
+        def fake_notify(run, key, text, *, blocks=None):
+            sent.append((run, key, text, blocks))
+            return True, "posted"
+
+        with mock.patch.object(final_qa_index, "index_from_subject", return_value=pdf_index), \
+             mock.patch.object(slack_notify, "load_state", return_value={"posts": {}}), \
+             mock.patch.object(slack_notify, "try_notify_failure", side_effect=fake_notify):
+            ok, message = self.approval.notify_awaiting_slack(
+                42, "12345678abcdef", state,
+            )
+        self.assertTrue(ok)
+        self.assertEqual(message, "posted")
+        self.assertEqual(len(sent), 1)
+        self.assertIsNone(sent[0][3])
+        self.assertIn("QA図の投稿失敗", sent[0][2])
+        self.assertIn("run00042_BLC1_DRIFT_K.pdf", sent[0][2])
 
     def test_step_gate_blocks_have_three_actions(self):
         blocks = self.approval.step_gate_action_blocks(

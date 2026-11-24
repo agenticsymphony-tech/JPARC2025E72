@@ -72,21 +72,22 @@ def populate_dispatch_lib(
         "    return False, ''\n",
         encoding="utf-8",
     )
-    (lib / "final_qa_index.py").write_text(
-        "def index_summary(*a, **k):\n"
-        "    return {'n_pdf': 0, 'pdfs': []}\n"
-        "def index_from_subject(run, subject):\n"
-        "    return {'run': int(run), 'n_pdf': 0, 'pdfs': [], "
-        "'source': 'subject_sealed'}\n",
-        encoding="utf-8",
-    )
+    shutil.copy(repo / "common" / "lib" / "final_qa_index.py", lib)
     (lib / "slack_notify.py").write_text(
+        "import json\n"
+        "from pathlib import Path\n"
+        "from . import config\n"
         "def try_notify_failure(*a, **k):\n"
         "    return True, 'slack skip: disabled'\n"
         "def try_update_failure_message(*a, **k):\n"
         "    return True, 'slack skip: disabled'\n"
-        "def load_state(*a, **k):\n"
-        "    return {}\n",
+        "def load_state(run):\n"
+        "    path = Path(config.OUTPUT_DIR) / 'calib' / f'run{int(run):05d}' / 'slack_thread.json'\n"
+        "    try:\n"
+        "        data = json.loads(path.read_text())\n"
+        "    except (OSError, json.JSONDecodeError):\n"
+        "        return {}\n"
+        "    return data if isinstance(data, dict) else {}\n",
         encoding="utf-8",
     )
     (lib / "slack_bot_ensure.py").write_text(

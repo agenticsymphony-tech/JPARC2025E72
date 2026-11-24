@@ -257,6 +257,8 @@ class LaneSemanticsTests(unittest.TestCase):
         ), mock.patch.object(
             self.cd.calib_approval, "subject_missing", return_value=[],
         ), mock.patch.object(
+            self.cd.calib_approval, "missing_slack_qa_deliveries", return_value=[],
+        ), mock.patch.object(
             self.cd.calib_approval, "subject_sha", return_value="abcd" * 4,
         ), mock.patch(
             "common.lib.channel_flags.open_needs_review", return_value=[],
@@ -296,6 +298,8 @@ class LaneSemanticsTests(unittest.TestCase):
         ), mock.patch.object(
             self.cd.calib_approval, "subject_missing", return_value=[],
         ), mock.patch.object(
+            self.cd.calib_approval, "missing_slack_qa_deliveries", return_value=[],
+        ), mock.patch.object(
             self.cd.calib_approval, "subject_sha", return_value="abcd" * 4,
         ), mock.patch.object(
             self.cd.calib_approval, "append_approval_journal",
@@ -305,6 +309,31 @@ class LaneSemanticsTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 0)
         state = self.cd.read_state(run, lane="bcin")
         self.assertEqual(state.get("status"), "approved")
+
+    def test_approve_rejects_unposted_final_qa_pdf(self):
+        run = 19
+        self._write_lane(run, "bcin", {
+            "status": "awaiting_final_approval",
+            "finished": True,
+            "run": run,
+            "unverified": [],
+            "plan": {"steps": [{"name": "dc_reso", "opts": {"bcin": True}}]},
+            "session": {"calib_particle": "kaon"},
+        })
+        with mock.patch.object(
+            self.cd.calib_approval, "build_subject",
+            return_value={"ok": True, "missing": []},
+        ), mock.patch.object(
+            self.cd.calib_approval, "subject_missing", return_value=[],
+        ), mock.patch.object(
+            self.cd.calib_approval, "missing_slack_qa_deliveries",
+            return_value=["run00019_BLC1_DRIFT_K.pdf"],
+        ):
+            with self.assertRaises(SystemExit) as caught:
+                self.cd.do_approve({"run": run}, None, "cli", None, None)
+        self.assertEqual(caught.exception.code, self.cd.runner.EXIT_FAIL)
+        state = self.cd.read_state(run, lane="bcin")
+        self.assertEqual(state.get("status"), "awaiting_final_approval")
 
     def test_resume_lane_uses_lane_session_plan(self):
         """Top session may list all lanes; resume must match lane session plan."""

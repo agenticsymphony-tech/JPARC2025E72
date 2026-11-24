@@ -1379,6 +1379,39 @@ def notify_step_gate_slack(
 
 
 #_____________________________________________________________________________
+def missing_slack_qa_deliveries(
+    run: int,
+    subject: dict[str, Any],
+    *,
+    pdf_index: dict[str, Any] | None = None,
+) -> list[str]:
+    """Return sealed final-QA PDFs not recorded as uploaded to this run thread."""
+    from . import final_qa_index, slack_notify
+
+    index = pdf_index or final_qa_index.index_from_subject(int(run), subject)
+    expected = index.get("pdfs") or []
+    if not expected:
+        return ["最終QA PDF（対象ファイルなし）"]
+
+    posts = slack_notify.load_state(int(run)).get("posts") or {}
+    missing = []
+    for item in expected:
+        name = str(item.get("name") or "")
+        exec_id = str(item.get("exec_id") or "")
+        sha = str(item.get("sha") or "")
+        delivered = any(
+            isinstance(post, dict)
+            and post.get("pdf") == name
+            and str(post.get("exec_id") or "") == exec_id
+            and str(post.get("pdf_sha") or "") == sha
+            for post in posts.values()
+        ) if isinstance(posts, dict) else False
+        if not delivered:
+            missing.append(name or "最終QA PDF（名前なし）")
+    return missing
+
+
+#_____________________________________________________________________________
 def notify_awaiting_slack(
     run: int,
     sha: str,
@@ -1388,21 +1421,35 @@ def notify_awaiting_slack(
     from . import final_qa_index, slack_notify
 
     short = (sha or "")[:8]
+    missing_delivery = []
     if isinstance(st, dict):
         subject = build_subject(int(run), st)
-        n_pdf = final_qa_index.index_from_subject(int(run), subject).get("n_pdf", 0)
+        pdf_index = final_qa_index.index_from_subject(int(run), subject)
+        n_pdf = pdf_index.get("n_pdf", 0)
+        missing_delivery = missing_slack_qa_deliveries(
+            int(run), subject, pdf_index=pdf_index,
+        )
     else:
         n_pdf = final_qa_index.index_summary(int(run)).get("n_pdf", 0)
     detail = awaiting_stage_summary(int(run), st)
     scope = awaiting_title(int(run), st)
     key = f"awaiting_final_approval:{short}"
-    text = (
-        f"*{scope}｜最終承認待ち*\n"
-        f"{detail}\n"
-        f"subject_sha={short}… QA PDF={n_pdf}件。"
-        f"/calib approve {int(run)}  (Web: final_approval_web port 8766)"
-    )
-    blocks = awaiting_action_blocks(int(run), sha, st)
+    if missing_delivery:
+        text = (
+            f"*{scope}｜QA図の投稿失敗・最終承認停止*\n"
+            f"{detail}\n"
+            f"Slackへの投稿を確認できないPDF: {', '.join(missing_delivery)}。"
+            "QA PDFを再送してから承認してください。"
+        )
+        blocks = None
+    else:
+        text = (
+            f"*{scope}｜最終承認待ち*\n"
+            f"{detail}\n"
+            f"subject_sha={short}… QA PDF={n_pdf}件。"
+            f"/calib approve {int(run)}  (Web: final_approval_web port 8766)"
+        )
+        blocks = awaiting_action_blocks(int(run), sha, st)
     previous = (slack_notify.load_state(int(run)).get("failures") or {}).get(key)
     previous_text = str(previous.get("text") or "") if isinstance(previous, dict) else ""
     terminal_markers = ("【中止】", "【置き換え済み", "【承認済み", "【停止・再開", "【状態更新")

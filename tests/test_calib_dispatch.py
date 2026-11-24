@@ -157,6 +157,26 @@ class DispatchTests(unittest.TestCase):
                 finished_at="2026-01-01T00:00:02Z",
             )
 
+        # Approval fixtures represent the required sealed PDFs as already posted.
+        manifest_dir = self.root / "out/calib" / tag / "qa_manifests"
+        posts = {}
+        for manifest_path in manifest_dir.glob("*.json"):
+            manifest = json.loads(manifest_path.read_text())
+            for output in manifest.get("outputs") or []:
+                name = output["name"]
+                mode = manifest["meta"]["mode"]
+                posts[f"{mode}|Pi|{name}"] = {
+                    "pdf": name,
+                    "mode": mode,
+                    "particle": "Pi",
+                    "exec_id": manifest["exec_id"],
+                    "input_token": manifest.get("input_token"),
+                    "pdf_sha": output.get("sha"),
+                    "manifest": f"{manifest['exec_id']}.json",
+                }
+        slack_state = self.root / "out/calib" / tag / "slack_thread.json"
+        slack_state.write_text(json.dumps({"posts": posts}) + "\n")
+
     # Same-lane fine steps: sequential step_gate / stop / hold semantics.
     SEQ_STEPS = "  - hodo_hdprm\n  - hodo_t0\n"
     # Multi-lane coarse plan: coordinator (no intra-lane gate between families).

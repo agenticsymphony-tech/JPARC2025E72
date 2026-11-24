@@ -1370,6 +1370,14 @@ def do_approve(cfg, note, via, user_id, expected_subject_sha=None):
             f"run{cfg['run']:05d}: subject incomplete; "
             f"missing {missing} (finish decode/QA before approve)"
         )
+    missing_delivery = calib_approval.missing_slack_qa_deliveries(
+        cfg["run"], subject,
+    )
+    if missing_delivery:
+        runner.fail(
+            f"run{cfg['run']:05d}: QA PDF upload is not confirmed for "
+            f"{missing_delivery}; resend the sealed QA PDF before approval"
+        )
     sha = calib_approval.subject_sha(subject)
     expected = (expected_subject_sha or "").strip() or None
     if expected is not None and expected != sha:
