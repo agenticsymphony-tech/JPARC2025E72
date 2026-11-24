@@ -14,7 +14,7 @@ import iterate_dc_resi
 
 class ResidualPolicyTests(unittest.TestCase):
     def test_thresholds_are_chamber_specific(self):
-        self.assertEqual(convergence.residual_threshold_mm("BLC1"), 0.010)
+        self.assertEqual(convergence.residual_threshold_mm("BLC1"), 0.005)
         self.assertEqual(convergence.residual_threshold_mm("BLC2"), 0.005)
         with self.assertRaises(ValueError):
             convergence.residual_threshold_mm("BLC3")
@@ -73,6 +73,17 @@ class ResidualPolicyTests(unittest.TestCase):
             rows("bcout", 3), "bcout", "BLC2", good_history,
         )
         self.assertTrue(valid)
+        bcin_valid, _ = convergence.residual_resume_validation(
+            rows("bcin", 3), "bcin", "BLC1",
+            ["2026-01-01T00:00:00\tBLC1\t0.0049\tconverged\t"],
+        )
+        self.assertTrue(bcin_valid)
+        bcin_above_threshold, reason = convergence.residual_resume_validation(
+            rows("bcin", 3), "bcin", "BLC1",
+            ["2026-01-01T00:00:00\tBLC1\t0.0063\tconverged\t"],
+        )
+        self.assertFalse(bcin_above_threshold)
+        self.assertIn("within 5 um", reason)
 
         insufficient, reason = convergence.residual_resume_validation(
             rows("bcout", 0), "bcout", "BLC2", good_history,
