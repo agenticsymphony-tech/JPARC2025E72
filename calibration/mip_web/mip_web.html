@@ -9,7 +9,7 @@
 <section id="waiting" class="wait" hidden><h2>校正を再実行しています</h2><p id="job-message"></p><p class="muted">完了後、新しい結果の一覧に戻ります。Slackに届くQAを確認してください。</p></section>
 <div id="workspace"><div class="toolbar"><label>校正段階 <select id="stage"><option value="hdprm">BH2 ADC MIP</option><option value="t0">BH2 T0 offset</option></select></label><span id="location">全チャンネル</span><label>Y軸 <select id="scale"><option value="linear">Linear</option><option value="log">Log</option></select></label><span class="spacer" id="pending">仮保存 0 ch</span></div>
 <section id="overview"><div id="gate-note" class="muted"></div><div id="grid"></div><div class="pagination"><button id="prev">前へ</button><span id="page-label"></span><button id="next">次へ</button></div><div class="actions"><button id="review" class="primary" disabled>Writeする内容を確認</button></div></section>
-<section id="editor" hidden><button id="back">← 一覧に戻る</button><div class="edit-layout"><div><div id="plot"></div><div class="legend"><span id="histogram-label">階段線: ADC分布</span><span class="curve-key" id="curve-label">曲線: 調整中</span><span class="curve-key" id="peak-label" hidden></span></div><label class="comparison"><input id="compare" type="checkbox"> 保存済みの結果に切り替えて表示</label><p class="muted" id="automatic-note"></p><div id="statistics-summary" class="notice" hidden></div></div><div><h2 id="channel-label"></h2><div class="selectors"><label>計算方法<select id="function"><option value="mean">統計値（平均）</option><option value="auto">Fit · Auto</option><option value="gaussian">Fit · Gaussian</option><option value="landau">Fit · Landau</option></select></label><label>範囲モード<select id="range-mode"><option value="auto">自動調整</option><option value="fixed">固定</option></select></label></div><p class="formula" id="formula"></p><div class="selectors"><label>スライダーの操作幅<select id="slider-scale"><option value="0.2">細かく</option><option value="1" selected>標準</option><option value="5">広く</option></select></label></div><p class="muted">現在値の近くを調整します。大きな変更は数値でも入力できます。</p><div id="parameters"></div><h3 id="range-title">Fit範囲 / ADC channel</h3><div id="bounds"></div><div class="actions"><button id="fit" class="primary">Fit</button><button id="save" disabled>このchを仮保存</button></div><p id="fit-status" aria-live="polite">初期値を調整してFit</p><div class="actions"><button id="reset">保存済みの結果に戻す</button><button id="remove">仮保存を取り消す</button></div></div></div></section>
+<section id="editor" hidden><button id="back">← 一覧に戻る</button><div class="edit-layout"><div><div class="toolbar"><label>グラフ操作 <select id="plot-action"><option value="range">Fit範囲を選ぶ</option><option value="zoom">拡大・移動</option></select></label></div><p id="plot-help" class="muted"></p><div id="plot"></div><div class="legend"><span id="histogram-label">階段線: ADC分布</span><span class="curve-key" id="curve-label">曲線: 調整中</span><span class="curve-key" id="peak-label" hidden></span></div><label class="comparison"><input id="compare" type="checkbox"> 保存済みの結果に切り替えて表示</label><p class="muted" id="automatic-note"></p><div id="statistics-summary" class="notice" hidden></div></div><div><h2 id="channel-label"></h2><div class="selectors"><label>計算方法<select id="function"><option value="mean">統計値（平均）</option><option value="auto">Fit · Auto</option><option value="gaussian">Fit · Gaussian</option><option value="landau">Fit · Landau</option></select></label><label>範囲モード<select id="range-mode"><option value="auto">自動調整</option><option value="fixed">固定</option></select></label></div><p class="formula" id="formula"></p><div class="selectors"><label>スライダーの操作幅<select id="slider-scale"><option value="0.2">細かく</option><option value="1" selected>標準</option><option value="5">広く</option></select></label></div><p class="muted">現在値の近くを調整します。大きな変更は数値でも入力できます。</p><div id="parameters"></div><h3 id="range-title">Fit範囲 / ADC channel</h3><div id="bounds"></div><div class="actions"><button id="fit" class="primary">Fit</button><button id="save" disabled>このchを仮保存</button></div><p id="fit-status" aria-live="polite">初期値を調整してFit</p><div class="actions"><button id="reset">保存済みの結果に戻す</button><button id="remove">仮保存を取り消す</button></div></div></div></section>
 <section id="confirmation" hidden><h2>Write前の確認</h2><p>手直しして仮保存したチャンネルの、変更した項目だけを表示しています。</p><div id="review-rows"></div><p class="muted" id="review-note">Write → 対象段階を再実行 → 新しいQAをSlackへ送信 → 確認待ち</p><div class="actions"><button id="review-back">一覧に戻る</button><button id="write" class="primary">確定してWrite・再実行</button></div></section>
 </div></main>
 <dialog id="leave-dialog"><h2>仮保存していない変更があります</h2><p id="leave-help">このチャンネルの調整内容をどうしますか？</p><div class="dialog-actions"><button id="leave-save" class="primary">仮保存して戻る</button><button id="leave-discard">破棄して戻る</button><button id="leave-cancel">編集を続ける</button></div></dialog>
@@ -153,11 +153,39 @@ async function initialCurve(){
 
 function statisticShapes(summary){if(!summary?.valid)return [];return [{type:'rect',x0:summary.range[0],x1:summary.range[1],y0:0,y1:1,yref:'paper',fillcolor:color('--blue'),opacity:.1,line:{width:0},layer:'below'},...[[summary.mean,'--orange','solid'],[summary.median,'--green','dot']].map(([x,c,dash])=>({type:'line',x0:x,x1:x,y0:0,y1:1,yref:'paper',line:{color:color(c),width:2,dash}}))];}
 function showStatistics(summary){const panel=$('statistics-summary');panel.hidden=!summary?.valid;if(panel.hidden)return;panel.replaceChildren();for(const text of [`探索範囲: ${format(summary.window[0])}〜${format(summary.window[1])} ADC · ${format(summary.entries)} 件`,`平均・中央値の集計範囲: ${format(summary.range[0])}〜${format(summary.range[1])} ADC · ${format(summary.selected_entries)} 件`,`平均（採用値・橙実線）: ${format(summary.mean)} ADC / 中央値（緑点線）: ${format(summary.median)} ADC`,`探索範囲全体の中央値: ${format(summary.window_median)} ADC`]){const row=document.createElement('div');row.textContent=text;panel.append(row);}}
+async function choosePlotRange(values){
+ if(screen!=='editor'||!settings||$('compare').checked||$('plot-action').value!=='range')return;
+ if(!Array.isArray(values)||values.length!==2||!values.every(Number.isFinite))return;
+ const channel=channels.find(item=>item.key===selected);if(!channel)return;
+ const bounds=channel.bounds||[0,4096];
+ const lower=Math.max(bounds[0],Math.min(...values)),upper=Math.min(bounds[1],Math.max(...values));
+ if(!(upper>lower))return;
+ if(settings.range_mode==='fixed'&&settings.range[0]===lower&&settings.range[1]===upper)return;
+ settings.range=[lower,upper];settings.range_mode='fixed';
+ controls();changed();await drawEditor();
+}
+function bindPlotRange(){
+ const plot=$('plot');if(plot.fitRangeBound)return;
+ plot.on('plotly_selected',event=>{
+  if(requesting||screen!=='editor'||$('compare').checked||$('plot-action').value!=='range'||!event?.range?.x)return;
+  action(()=>choosePlotRange(event.range.x));
+ });
+ plot.on('plotly_relayout',event=>{
+  if(!event?.dragmode)return;
+  if(event.dragmode==='select')$('plot-action').value='range';
+  else if(event.dragmode==='zoom'||event.dragmode==='pan')$('plot-action').value='zoom';
+ });
+ plot.fitRangeBound=true;
+}
 async function drawEditor(){
  const channel=channels.find(item=>item.key===selected);if(!channel)return;
  const saved=$('compare').checked;
  const visibleCurve=saved?editor.automatic.curve:fitCurve;
  const config=plotLayout();
+ const selecting=!saved&&$('plot-action').value==='range';
+ config.dragmode=selecting?'select':'zoom';config.selectdirection='h';
+ config.selections=[];config.selectionrevision=curveSequence;
+ $('plot-help').textContent=saved?'保存済み結果の表示中です。範囲を変えるにはチェックを外してください。':selecting?'左ボタンを押したまま横にドラッグして範囲を選びます。範囲は固定され、Fitはボタンで実行します。':'左ドラッグで表示を拡大します。Fit範囲は変わりません。';
  config.xaxis.range=zoomRange(channel,saved?editor.automatic:{range:settings.range,parameters:settings.parameters});
  const range=saved?editor.automatic.range:settings.function==='mean'&&currentStatistics?.valid?currentStatistics.range:settings.range;
  fitYRange(config,channel,visibleCurve);
@@ -166,8 +194,9 @@ async function drawEditor(){
  const peak=fitPeak(visibleCurve);
  $('peak-label').hidden=peak===null;
  $('peak-label').textContent=peak===null?'':'橙点線: ピーク '+format(peak)+' '+(state.mode==='t0'?'ns':'ADC');
- config.shapes=[...statisticShapes(summary),...range.map(x=>({type:'line',x0:x,x1:x,y0:0,y1:1,yref:'paper',line:{color:color('--muted'),width:1,dash:'dash'}})),...fitPeakShapes(visibleCurve)];
+ config.shapes=[...statisticShapes(summary),...(!summary?.valid?[{type:'rect',x0:range[0],x1:range[1],y0:0,y1:1,yref:'paper',fillcolor:color('--blue'),opacity:.08,line:{width:0},layer:'below'}]:[]),...range.map(x=>({type:'line',x0:x,x1:x,y0:0,y1:1,yref:'paper',line:{color:color('--muted'),width:1,dash:'dash'}})),...fitPeakShapes(visibleCurve)];
  await Plotly.react('plot',traces(channel,visibleCurve),config,{responsive:true,displaylogo:false,modeBarButtonsToRemove:['select2d','lasso2d']});
+ bindPlotRange();
 }
 async function fit(){for(const input of $('editor').querySelectorAll('input[type=number]')){if(input.value===''||!input.checkValidity())throw new Error('パラメータと範囲に有効な数値を入力してください');}clearTimeout(curveTimer);curveSequence++;const result=await api('/fit',request({key:selected,settings}));receipt=result.receipt||null;activeFunction=result.function;fitCurve=result.curve;currentStatistics=result.statistics||null;dirty=true;$('compare').checked=false;if(result.success){settings=clone(result.settings);controls();$('fit-status').textContent=result.function==='mean'?`集計完了 · 平均 ${format(result.statistics.mean)} / 中央値 ${format(result.statistics.median)} ADC`:`Fit成功 · ${format(result.function)} · ROOT status=${result.status}, covariance=${result.covariance} · スライダーを結果に更新`;$('fit-status').className='success';}else{$('fit-status').textContent=settings.function==='mean'?'集計範囲に有効なイベントがありません。仮保存できません。':`Fit失敗 · ROOT status=${result.status}, covariance=${result.covariance}, NDF=${result.ndf}。仮保存できません。`;$('fit-status').className='error';}$('curve-label').textContent=result.function==='mean'?'統計値: 範囲・平均・中央値':'曲線: 今回のFit結果';await drawEditor();updateButtons();}
 async function save(){if(!receipt)throw new Error('Fitまたは集計を完了してから仮保存してください');const next=await api('/stage',request({key:selected,receipt}));applyState(next);dirty=false;receipt=null;$('fit-status').textContent='このチャンネルを仮保存しました。ブラウザを閉じても復元できます。';updateButtons();}
@@ -178,6 +207,7 @@ async function poll(){if(targetMismatch)return;if(requesting){setTimeout(poll,25
 $('stage').onchange=()=>{location.href='/?'+new URLSearchParams({run:state.run,mode:$('stage').value,particle:state.particle});};
 $('prev').onclick=()=>action(async()=>{page--;await drawOverview();});$('next').onclick=()=>action(async()=>{page++;await drawOverview();});$('back').onclick=()=>action(leave);$('fit').onclick=()=>action(fit);$('save').onclick=()=>action(save);$('review').onclick=()=>action(showReview);$('review-back').onclick=()=>action(drawOverview);
 $('function').onchange=()=>{settings.function=$('function').value;if(activeFunction==='mean'&&settings.function!=='mean')activeFunction='gaussian';controls();changed();};$('slider-scale').onchange=()=>controls();
+$('plot-action').onchange=()=>action(drawEditor);
 $('range-mode').onchange=()=>{settings.range_mode=$('range-mode').value;controls();changed();};$('compare').onchange=()=>{ $('curve-label').textContent=$('compare').checked?'保存済みの結果':'調整中 / 今回の計算結果';drawEditor();};$('scale').onchange=()=>action(()=>screen==='editor'?drawEditor():screen==='overview'?drawOverview():Promise.resolve());
 $('reset').onclick=()=>{activeFunction=editor.automatic.function;settings={parameters:clone(editor.automatic.parameters),range:clone(editor.automatic.range),function:state.mode==='t0'?'gaussian':editor.automatic.function==='mean'?'mean':'auto',range_mode:'auto'};controls();changed();};
 $('leave-save').onclick=()=>{$('leave-dialog').close();action(async()=>{await save();await drawOverview();});};$('leave-discard').onclick=()=>{$('leave-dialog').close();dirty=false;receipt=null;action(drawOverview);};$('leave-cancel').onclick=()=>$('leave-dialog').close();
