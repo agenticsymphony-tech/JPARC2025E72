@@ -111,6 +111,50 @@ class SkipQaTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         qa.merge.assert_not_called()
 
+    def test_partial_qa_is_posted_but_requires_review_before_continue(self):
+        sys.path.insert(0, str(REPO / "calibration" / "scripts"))
+        from common.lib import hodo_selection  # noqa: WPS433
+        import run_hodo  # noqa: WPS433
+
+        args = SimpleNamespace(
+            skip_qa=False, kaon=False, ftof=False, qa_only=False,
+        )
+        session = {
+            "exec_id": "partial001", "expected": [],
+            "meta": {"partial_qa": {"omitted": ["stale: BH2.pdf"]}},
+        }
+        manifest = {"exec_id": "partial001", "meta": session["meta"]}
+        with mock.patch.object(
+            run_hodo.phc_range_gate, "pending_phc_ask", return_value=False,
+        ), mock.patch.object(
+            hodo_selection, "selection", return_value=None,
+        ), mock.patch.object(
+            run_hodo.hodo_qa_pdf, "merge",
+            return_value=(True, "partial", Path("/qa.pdf")),
+        ) as merge, mock.patch.object(
+            run_hodo.qa_session, "verify_sources", return_value=(False, "stale", {}),
+        ), mock.patch.object(
+            run_hodo.qa_session, "seal_outputs", return_value=[Path("/sealed/qa.pdf")],
+        ), mock.patch.object(
+            run_hodo.qa_session, "attach_params",
+        ), mock.patch.object(
+            run_hodo.qa_session, "write_manifest", return_value=Path("/sealed/manifest.json"),
+        ), mock.patch.object(
+            run_hodo.qa_session, "load_manifest", return_value=manifest,
+        ), mock.patch.object(
+            run_hodo.slack_notify, "try_post_hodo_after_merge",
+            return_value=(True, "uploaded"),
+        ) as post, mock.patch(
+            "common.lib.calib_anomaly.remember_check_reason",
+        ) as remember:
+            rc = run_hodo.after_qa_merge(2601, "hdprm", args, 0, session=session)
+
+        self.assertTrue(merge.called)
+        self.assertEqual(rc, run_hodo.runner.EXIT_CHECK)
+        post.assert_called_once()
+        self.assertEqual(post.call_args.kwargs["manifest"], manifest)
+        remember.assert_called_once_with(2601, "hodo_partial_qa: omitted stale: BH2.pdf")
+
     def test_skip_qa_still_merges_when_phc_ask(self):
         sys.path.insert(0, str(REPO / "calibration" / "scripts"))
         import run_hodo  # noqa: WPS433

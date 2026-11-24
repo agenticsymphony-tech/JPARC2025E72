@@ -120,7 +120,17 @@ def after_qa_merge(run, mode, args, rc, session=None, root_path=None):
                 rc = runner.EXIT_CHECK
         elif not post_msg.startswith("slack skip:"):
             runner.info(post_msg)
-        if phc_ask and posted:
+        partial_qa = (session.get("meta") or {}).get("partial_qa") if session else None
+        if posted and isinstance(partial_qa, dict):
+            from common.lib import calib_anomaly
+            omitted = ", ".join(partial_qa.get("omitted") or [])
+            calib_anomaly.remember_check_reason(
+                run, f"hodo_partial_qa: omitted {omitted}",
+            )
+            runner.warn(f"Hodo QA is partial; omitted: {omitted}")
+            if rc in (runner.EXIT_OK, runner.EXIT_SKIP, runner.EXIT_NOT_CONVERGED):
+                rc = runner.EXIT_CHECK
+        if phc_ask and posted and not isinstance(partial_qa, dict):
             _notify_phc_ask_after_pdf(run, manifest)
         return rc
     from common.lib import calib_anomaly

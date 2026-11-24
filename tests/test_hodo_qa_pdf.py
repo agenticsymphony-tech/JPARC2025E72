@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -38,13 +39,14 @@ class HodoQaPdfTests(unittest.TestCase):
             "from pathlib import Path\n"
             f"OUTPUT_DIR = Path({str(self.out)!r})\n"
             "HODO_DETECTORS = {\n"
-            "  'hdprm': {'beam': ['BHT', 'BH2'], 'ftof': ['BHT', 'CVC']},\n"
+            "  'hdprm': {'beam': ['BHT', 'BH2', 'CVC'], 'ftof': ['BHT', 'CVC']},\n"
             "  'hdphc': {'beam': ['BHT'], 'ftof': ['BHT', 'CVC']},\n"
             "}\n"
             "def hodo_detectors(mode, ftof):\n"
             "  return HODO_DETECTORS[mode]['ftof' if ftof else 'beam']\n"
         )
         shutil.copy(REPO / "common/lib/hodo_qa_pdf.py", lib)
+        shutil.copy(REPO / "common/lib/qa_session.py", lib)
         self.env = {**os.environ, "PYTHONPATH": str(self.root)}
 
     def py(self, code):
@@ -68,6 +70,7 @@ class HodoQaPdfTests(unittest.TestCase):
         img = self.out / "img/run00001"
         _make_pdf(img / "run00001_BHT_HDPRM_Pi.pdf", 2)
         _make_pdf(img / "run00001_BH2_HDPRM_Pi.pdf", 3)
+        _make_pdf(img / "run00001_CVC_HDPRM_Pi.pdf", 1)
         result = self.py(
             "from common.lib import hodo_qa_pdf as m\n"
             "ok, msg, out = m.merge(1, 'hdprm')\n"
@@ -77,10 +80,71 @@ class HodoQaPdfTests(unittest.TestCase):
         lines = result.stdout.strip().splitlines()
         self.assertEqual(lines[0], "True")
         self.assertTrue(lines[1].endswith("run00001_hodo_hdprm_Pi.pdf"))
-        self.assertEqual(lines[2], "5")
+        self.assertEqual(lines[2], "6")
         # originals kept
         self.assertTrue((img / "run00001_BHT_HDPRM_Pi.pdf").is_file())
         self.assertTrue((img / "run00001_BH2_HDPRM_Pi.pdf").is_file())
+        self.assertTrue((img / "run00001_CVC_HDPRM_Pi.pdf").is_file())
+
+    def test_session_merges_fresh_sources_and_marks_stale_or_missing(self):
+        from common.lib import hodo_qa_pdf, qa_session
+
+        with mock.patch.object(hodo_qa_pdf.config, "OUTPUT_DIR", self.out), \
+             mock.patch.object(
+                 hodo_qa_pdf.config, "hodo_detectors",
+                 return_value=["BHT", "BH2", "CVC"],
+             ):
+            return self._check_partial_merge(hodo_qa_pdf, qa_session)
+
+    def _check_partial_merge(self, hodo_qa_pdf, qa_session):
+        img = self.out / "img/run00003"
+        bht = img / "run00003_BHT_HDPRM_Pi.pdf"
+        bh2 = img / "run00003_BH2_HDPRM_Pi.pdf"
+        cvc = img / "run00003_CVC_HDPRM_Pi.pdf"
+        _make_pdf(bht, 1)
+        _make_pdf(bh2, 1)
+        session = qa_session.begin(3, "hdprm", hodo_qa_pdf.source_paths(3, "hdprm", False))
+        _make_pdf(bh2, 2)
+
+        ok, message, out = hodo_qa_pdf.merge(3, "hdprm", session=session)
+
+        self.assertTrue(ok, message)
+        self.assertEqual(hodo_qa_pdf.pdf_page_count(out), 2)
+        self.assertIn("stale: run00003_BHT_HDPRM_Pi.pdf", message)
+        self.assertIn("missing: run00003_CVC_HDPRM_Pi.pdf", message)
+        self.assertEqual(
+            session["meta"]["partial_qa"]["omitted"],
+            ["stale: run00003_BHT_HDPRM_Pi.pdf", "missing: run00003_CVC_HDPRM_Pi.pdf"],
+        )
+
+    def test_session_with_no_fresh_source_does_not_publish_partial_pdf(self):
+        from common.lib import hodo_qa_pdf, qa_session
+
+        with mock.patch.object(hodo_qa_pdf.config, "OUTPUT_DIR", self.out), \
+             mock.patch.object(
+                 hodo_qa_pdf.config, "hodo_detectors",
+                 return_value=["BHT", "BH2", "CVC"],
+             ):
+            return self._check_no_fresh_merge(hodo_qa_pdf, qa_session)
+
+    def _check_no_fresh_merge(self, hodo_qa_pdf, qa_session):
+        img = self.out / "img/run00004"
+        bht = img / "run00004_BHT_HDPRM_Pi.pdf"
+        bh2 = img / "run00004_BH2_HDPRM_Pi.pdf"
+        cvc = img / "run00004_CVC_HDPRM_Pi.pdf"
+        _make_pdf(bht, 1)
+        _make_pdf(bh2, 1)
+        _make_pdf(cvc, 1)
+        session = qa_session.begin(4, "hdprm", hodo_qa_pdf.source_paths(4, "hdprm", False))
+        target = self.out / "img/run00004/run00004_hodo_hdprm_Pi.pdf"
+        target.write_text("previous output")
+
+        ok, message, out = hodo_qa_pdf.merge(4, "hdprm", session=session)
+
+        self.assertFalse(ok)
+        self.assertIn("no fresh Hodo QA PDF", message)
+        self.assertEqual(out, target)
+        self.assertEqual(target.read_text(), "previous output")
 
     def test_hdphc_btof0_uses_group_input_root(self):
         result = self.py(

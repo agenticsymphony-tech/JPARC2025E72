@@ -418,6 +418,10 @@ def post_hodo_qa(
     group_name = str(meta.get("hodo_group") or "").strip()
     if group_name:
         caption += f"\n入力: Hodo group {group_name} の結合 ROOT / 出力param: run{run:05d}"
+    partial_qa = meta.get("partial_qa")
+    if isinstance(partial_qa, dict):
+        omitted = ", ".join(partial_qa.get("omitted") or [])
+        caption += f"\n【部分QA・要確認】このPDFに含まれない図: {omitted}"
     if meta.get("input_selection") == "All":
         caption += f"\n入力: All（PID選別なし） / 出力param: {suffix}"
         if mode == "t0":

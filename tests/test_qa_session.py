@@ -52,7 +52,7 @@ class QaSessionTests(unittest.TestCase):
         self.assertIn("run00001_BH2_HDPRM_Pi.pdf", msg)
         self.assertIn("run00001_BHT_HDPRM_Pi.pdf", hashes)
 
-    def test_merge_session_fails_on_stale(self):
+    def test_merge_session_posts_partial_without_stale_sources(self):
         img = self.out / "img/run00002"
         a = img / "run00002_BHT_HDPRM_Pi.pdf"
         b = img / "run00002_BH2_HDPRM_Pi.pdf"
@@ -60,12 +60,20 @@ class QaSessionTests(unittest.TestCase):
         _make_pdf(b, stamp=b"old-b")
         session = self.qa.begin(2, "hodo_hdprm", [a, b])
         _make_pdf(a, stamp=b"new-a")
-        # BH2 left stale — merge must refuse before pdfunite.
-        ok, msg, out = self.hodo.merge(2, "hdprm", session=session)
-        self.assertFalse(ok)
-        self.assertIn("stale PDF", msg)
-        merged = self.out / "img/run00002/run00002_hodo_hdprm_Pi.pdf"
-        self.assertFalse(merged.is_file())
+        # BH2 remains stale; only the fresh BHT source may appear in partial QA.
+        with mock.patch.object(self.hodo, "pdf_page_count", return_value=1), \
+             mock.patch.object(
+                 self.hodo.config, "hodo_detectors", return_value=["BHT", "BH2"],
+             ):
+            ok, msg, out = self.hodo.merge(2, "hdprm", session=session)
+        self.assertTrue(ok, msg)
+        self.assertIn("partial QA omitted stale: run00002_BH2_HDPRM_Pi.pdf", msg)
+        self.assertTrue(out.is_file())
+        self.assertEqual(out.read_bytes(), a.read_bytes())
+        self.assertEqual(
+            session["meta"]["partial_qa"]["omitted"],
+            ["stale: run00002_BH2_HDPRM_Pi.pdf"],
+        )
 
     def test_verify_ok_writes_manifest(self):
         img = self.out / "img/run00003"

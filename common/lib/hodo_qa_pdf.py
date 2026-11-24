@@ -4,9 +4,11 @@ Uses pdfunite / pdfinfo (poppler). Does not re-draw pages. Source PDFs are kept.
 """
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 from . import config
@@ -98,19 +100,44 @@ def merge(run, mode, kaon=False, ftof=False, dry_run=False, session=None, root_p
     out = img_dir(run) / output_name(run, mode, kaon, ftof)
     btof_note = ""
 
+    partial_omissions = []
     if session is not None:
         from . import qa_session
-        ok, message, _hashes = qa_session.verify_sources(session)
-        if not ok:
-            return False, message, out
+        before = session.get("before") or {}
+        fresh_sources = []
+        for source in sources:
+            if not source.is_file():
+                partial_omissions.append(f"missing: {source.name}")
+                continue
+            digest = qa_session.file_sha256(source)
+            if before.get(source.name) == digest:
+                partial_omissions.append(f"stale: {source.name}")
+                continue
+            fresh_sources.append(source)
+        extra_sources = [
+            Path(p) for p in (session.get("meta") or {}).get("extra_qa_paths", [])
+        ]
+        if partial_omissions:
+            if not fresh_sources:
+                return False, (
+                    "no fresh Hodo QA PDF is available; "
+                    + ", ".join(partial_omissions)
+                ), out
+            partial_omissions.extend(
+                f"not included in partial QA: {source.name}"
+                for source in extra_sources
+            )
+            sources = fresh_sources
+            session.setdefault("meta", {})["partial_qa"] = {
+                "omitted": list(partial_omissions),
+            }
+        else:
+            sources = extra_sources + sources
     else:
         missing = [p for p in sources if not p.is_file()]
         if missing:
             names = ", ".join(p.name for p in missing)
             return False, f"missing PDF(s): {names}", out
-
-    if session is not None:
-        sources = [Path(p) for p in (session.get("meta") or {}).get("extra_qa_paths", [])] + sources
     if mode == "hdphc":
         sources, btof_note = prepend_btof0_source(
             run, sources, kaon=kaon, force=True, root_path=root_path,
@@ -132,27 +159,45 @@ def merge(run, mode, kaon=False, ftof=False, dry_run=False, session=None, root_p
         return False, "pdfunite not found (poppler-utils)", out
 
     out.parent.mkdir(parents=True, exist_ok=True)
-    if len(sources) == 1:
-        shutil.copy2(sources[0], out)
-    else:
-        cmd = [PDFUNITE, *[str(p) for p in sources], str(out)]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-        if result.returncode != 0:
-            return False, (
-                f"pdfunite failed: {result.stderr.strip() or result.stdout.strip()}"
-            ), out
-
+    build_out = out
+    staged_out = None
+    if partial_omissions:
+        descriptor, staged_name = tempfile.mkstemp(
+            prefix=f".{out.stem}.", suffix=".pdf", dir=out.parent,
+        )
+        os.close(descriptor)
+        staged_out = Path(staged_name)
+        staged_out.unlink()
+        build_out = staged_out
     try:
-        out_pages = pdf_page_count(out)
-    except RuntimeError as e:
-        return False, f"merged PDF unreadable: {e}", out
-    if out_pages != total_pages:
-        return False, (
-            f"page count mismatch: sources={total_pages} merged={out_pages} ({out})"
-        ), out
+        if len(sources) == 1:
+            shutil.copy2(sources[0], build_out)
+        else:
+            cmd = [PDFUNITE, *[str(p) for p in sources], str(build_out)]
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            if result.returncode != 0:
+                return False, (
+                    f"pdfunite failed: {result.stderr.strip() or result.stdout.strip()}"
+                ), out
+        out_pages = pdf_page_count(build_out)
+        if out_pages != total_pages:
+            return False, (
+                f"page count mismatch: sources={total_pages} merged={out_pages} ({out})"
+            ), out
+        if staged_out is not None:
+            os.replace(staged_out, out)
+    except subprocess.TimeoutExpired:
+        return False, "pdfunite or pdfinfo timed out", out
+    except (OSError, RuntimeError) as error:
+        return False, f"merged PDF unreadable or unavailable: {error}", out
+    finally:
+        if staged_out is not None and staged_out.exists():
+            staged_out.unlink()
 
     listing = "+".join(str(n) for n in page_counts)
     msg = f"wrote {out} ({listing}={out_pages} pages)"
+    if partial_omissions:
+        msg += f"; partial QA omitted {', '.join(partial_omissions)}"
     if btof_note:
         msg = f"{msg}; {btof_note}"
     return True, msg, out
