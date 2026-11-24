@@ -639,6 +639,68 @@ class CalibCliHelpersTests(unittest.TestCase):
         self.assertIn('"event": "stop_held_lane"', journal)
         self.assertIn('"hold_id": "heldstop001"', journal)
 
+    def test_ops_stop_held_hodo_lane_updates_group_status(self):
+        run_dir = self.root / "out/calib/run00105"
+        lane_dir = run_dir / "lanes/hodo"
+        lane_dir.mkdir(parents=True)
+        (run_dir / "calib_session.yml").write_text(
+            "run: 105\nsteps:\n  - hodo_hdprm\n"
+        )
+        group_config = self.root / "group.yml"
+        group_config.write_text(
+            "HODO_GROUP:\n"
+            "  runs: [105]\n"
+            "  representative_run: 105\n"
+            "  calib_particle: pion\n"
+            "  hdphc_iter: 2\n"
+        )
+        group_status_path = self.root / "out/calib/hodo_groups/group/status.json"
+        group_status_path.parent.mkdir(parents=True)
+        group_status_path.write_text(json.dumps({
+            "name": "group", "status": "running", "stage": "hodo_hdprm",
+        }))
+        lane_state = lane_dir / "calib_dispatch_state.json"
+        lane_state.write_text(json.dumps({
+            "run": 105,
+            "status": "held",
+            "step": "hodo_hdprm",
+            "opts": {"group_config": str(group_config)},
+            "rc": 0,
+            "hold": {
+                "source": "step_gate", "reason": "review required",
+                "step": "hodo_hdprm", "index": 0, "rc": 0,
+                "id": "hodoheld001", "decision": None,
+            },
+        }))
+        result = subprocess.run(
+            [sys.executable, str(self.scripts / "ops.py"), "stop", "105",
+             "--lane", "hodo"],
+            capture_output=True, text=True, env=self.env, timeout=15,
+            cwd=str(self.root),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(json.loads(lane_state.read_text())["status"], "stopped")
+        group_status = json.loads(group_status_path.read_text())
+        self.assertEqual(group_status["status"], "stopped")
+        self.assertEqual(group_status["stage"], "hdprm")
+
+        group_status_path.write_text(json.dumps({
+            "name": "group", "status": "running", "stage": "hdprm",
+        }))
+        repeated_stop = subprocess.run(
+            [sys.executable, str(self.scripts / "ops.py"), "stop", "105",
+             "--lane", "hodo"],
+            capture_output=True, text=True, env=self.env, timeout=15,
+            cwd=str(self.root),
+        )
+        self.assertEqual(
+            repeated_stop.returncode, 0,
+            repeated_stop.stderr + repeated_stop.stdout,
+        )
+        self.assertEqual(
+            json.loads(group_status_path.read_text())["status"], "stopped",
+        )
+
     def test_ops_rewind_refuses_when_another_lane_is_live(self):
         run_dir = self.root / "out/calib/run00105"
         lane_dir = run_dir / "lanes/bcin"

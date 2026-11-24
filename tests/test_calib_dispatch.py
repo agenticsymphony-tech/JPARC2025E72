@@ -439,6 +439,45 @@ class DispatchTests(unittest.TestCase):
                     "awaiting_final_approval",
                 )
 
+    def test_group_status_tracks_hodo_gates_and_final_wait(self):
+        group_config = self.root / "calibration/caliblist/beam_group.yml"
+        group_config.parent.mkdir(parents=True)
+        group_config.write_text(
+            "HODO_GROUP:\n"
+            "  runs: [1, 2]\n"
+            "  representative_run: 1\n"
+            "  calib_particle: pion\n"
+            "  hdphc_iter: 2\n",
+            encoding="utf-8",
+        )
+        group_step = f"  - hodo_hdprm: {{group_config: {str(group_config)!r}}}\n"
+        group_step += f"  - hodo_t0: {{group_config: {str(group_config)!r}}}\n"
+        proc = self.start_chain_async('pass\n', steps=group_step)
+        group_status_path = (
+            self.root / "out/calib/hodo_groups/beam_group/status.json"
+        )
+        first_state = self.wait_for_step_gate()
+        group_status = json.loads(group_status_path.read_text())
+        self.assertEqual(group_status["status"], "held")
+        self.assertEqual(group_status["stage"], "hdprm")
+        self.assertEqual(group_status["step"], "hodo_hdprm")
+
+        first_decision = self.dispatch_extra(
+            "decide", "--action", "continue", "--hold-id",
+            first_state["hold"]["id"],
+        )
+        self.assertEqual(
+            first_decision.returncode, 0,
+            first_decision.stderr + first_decision.stdout,
+        )
+        group_status = json.loads(group_status_path.read_text())
+        self.assertEqual(group_status["status"], "running")
+        out, err = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 0, err + out)
+        group_status = json.loads(group_status_path.read_text())
+        self.assertEqual(group_status["status"], "awaiting_final_approval")
+        self.assertEqual(group_status["stage"], "t0")
+
     def test_step_gate_holds_after_ok_before_next(self):
         proc = self.start_chain_async('pass\n')
         state = self.wait_for_step_gate()

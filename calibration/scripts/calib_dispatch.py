@@ -708,6 +708,13 @@ def apply_decide(run, action, note="", hold_id=None, user_id=None):
             "hold_id": hold.get("id"),
             "user_id": user_id,
         })
+        next_status = (
+            "stopped" if action == "stop" or not st.get("gate_waiter")
+            else "running"
+        )
+        sync_hodo_group_status(
+            run, st, next_status, exit_code=hold.get("rc"),
+        )
         append_progress(
             run, "decide",
             step=hold.get("step"), index=hold.get("index"),
@@ -970,6 +977,56 @@ def hold_summary(st):
 
 
 #_____________________________________________________________________________
+def sync_hodo_group_status(run, payload, status, exit_code=None):
+    """Keep a grouped Hodo ledger aligned with its dispatch lane state."""
+    step = str((payload or {}).get("step") or "")
+    if step not in HODO_FINE and step != "hodo":
+        return True
+    opts = (payload or {}).get("opts")
+    group_config = opts.get("group_config") if isinstance(opts, dict) else None
+    if not group_config:
+        return True
+
+    from common.lib import hodo_group
+    try:
+        group = hodo_group.load_group(group_config)
+    except (OSError, TypeError, ValueError) as error:
+        runner.warn(
+            f"run{int(run):05d}: cannot sync Hodo group status: {error}"
+        )
+        return False
+    if group is None:
+        runner.warn(
+            f"run{int(run):05d}: group_config has no HODO_GROUP: {group_config}"
+        )
+        return False
+
+    stage = step.removeprefix("hodo_") if step.startswith("hodo_") else step
+    if stage == "hdphc" and isinstance(opts, dict) and opts.get("hdphc_round"):
+        stage = f"hdphc_round_{int(opts['hdphc_round'])}"
+    update = {
+        "name": group["name"],
+        "runs": group["runs"],
+        "representative_run": group["representative_run"],
+        "calib_particle": group["calib_particle"],
+        "config_path": group["config_path"],
+        "status": str(status),
+        "stage": stage,
+        "step": step,
+        "error": None if status != "failed" else (payload or {}).get("error"),
+    }
+    if exit_code is not None:
+        update["exit_code"] = int(exit_code)
+    if not hodo_group.save_status(group["name"], update):
+        runner.warn(
+            f"run{int(run):05d}: failed to write Hodo group status "
+            f"for {group['name']}"
+        )
+        return False
+    return True
+
+
+#_____________________________________________________________________________
 def enter_held(run, payload, hold, event_type, cfg_steps=None):
     payload = dict(payload)
     payload["status"] = "held"
@@ -1002,6 +1059,9 @@ def enter_held(run, payload, hold, event_type, cfg_steps=None):
         "unverified": payload.get("unverified") or [],
     })
     write_state(run, payload)
+    sync_hodo_group_status(
+        run, payload, "held", exit_code=payload.get("rc"),
+    )
     return payload
 
 
@@ -1015,6 +1075,9 @@ def mark_awaiting_final(run, payload, *, automatic=False):
         payload.update(status="done", approval_mode="auto", updated_at=utc_now())
         payload.pop("approval", None)
         write_state(run, payload)
+        sync_hodo_group_status(
+            run, payload, "done", exit_code=payload.get("rc"),
+        )
         calib_auto.note(run, "process_complete", lane=calib_lanes.active_lane())
         calib_approval.append_approval_journal(run, {"event": "auto_complete", "via": "auto"})
         runner.info(f"run{run:05d}: automatic processing complete; no approval required")
@@ -1024,6 +1087,9 @@ def mark_awaiting_final(run, payload, *, automatic=False):
     payload["updated_at"] = utc_now()
     # Preserve plan/hold/steps already on payload; ensure subject can be built.
     write_state(run, payload)
+    sync_hodo_group_status(
+        run, payload, "awaiting_final_approval", exit_code=payload.get("rc"),
+    )
     st = read_state(run) or payload
     subject = calib_approval.build_subject(run, st)
     sha = calib_approval.subject_sha(subject)
@@ -1102,6 +1168,10 @@ def do_stop(cfg, *, lane=None):
                     "updated_at": utc_now(),
                 })
                 write_state(cfg["run"], st, lane=lane)
+                if lane == calib_lanes.LANE_HODO:
+                    sync_hodo_group_status(
+                        cfg["run"], st, "stopped", exit_code=st.get("rc"),
+                    )
                 append_hold_journal(cfg["run"], {
                     "event": "stop_held_lane",
                     "action": "stop",
@@ -1118,6 +1188,11 @@ def do_stop(cfg, *, lane=None):
                 })
                 stopped_held = True
             elif st.get("status") != "running":
+                if lane == calib_lanes.LANE_HODO:
+                    sync_hodo_group_status(
+                        cfg["run"], st, st.get("status"),
+                        exit_code=st.get("rc"),
+                    )
                 runner.warn(
                     f"run{cfg['run']:05d}: lane [{lane}] is {st.get('status')!r}; "
                     "no stop request was needed"
@@ -1445,6 +1520,9 @@ def do_approve(cfg, note, via, user_id, expected_subject_sha=None):
     st["finished"] = True
     st["updated_at"] = utc_now()
     write_state(cfg["run"], st, lane=state_lane)
+    sync_hodo_group_status(
+        cfg["run"], st, "approved", exit_code=st.get("rc"),
+    )
     calib_approval.append_approval_journal(cfg["run"], {
         "event": "approve",
         "subject_sha": sha,
@@ -1944,12 +2022,13 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
 
         # Cooperative stop: honor stop_requested before the next step.
         if not dry_run and i + 1 < n_steps and stop_requested(cfg["run"]):
-            write_state(
-                cfg["run"],
-                make_payload(
-                    cfg["run"], i, name, opts, rc, False, steps_hist, "stopped",
-                    session=session, plan=plan,
-                ),
+            stopped_payload = make_payload(
+                cfg["run"], i, name, opts, rc, False, steps_hist, "stopped",
+                session=session, plan=plan,
+            )
+            write_state(cfg["run"], stopped_payload)
+            sync_hodo_group_status(
+                cfg["run"], stopped_payload, "stopped", exit_code=rc,
             )
             append_progress(
                 cfg["run"], "stop_requested",

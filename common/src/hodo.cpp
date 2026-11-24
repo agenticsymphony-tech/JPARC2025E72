@@ -406,6 +406,10 @@ namespace ana_helper {
             result.covariance_status = fitted_state.covariance;
             result.fit_valid = fitted_state.success;
             result.fit_method = fitted_state.success ? fitted_state.function : "invalid";
+            h->GetXaxis()->SetRangeUser(
+                result.par[1] - 10.0*result.par[2],
+                result.par[4] + 5.0*result.par[5]
+            );
             h->Draw();
             fitted->Draw("same");
             delete f_prefit;
