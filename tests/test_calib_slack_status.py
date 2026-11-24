@@ -87,6 +87,29 @@ class ParentStatusTests(unittest.TestCase):
         self.assertIn("承認無効", label)
         self.assertNotIn("承認済み", label)
 
+    def test_completed_coordinator_is_shown_as_calibration_complete(self):
+        write_json(self.directory / 'calib_dispatch_state.json', {
+            'status': 'done', 'finished': True, 'mode': 'lane_coordinator',
+            'lanes': {'bcout': 'approved', 'bcin': 'approved', 'd5': 'approved'},
+        })
+        for lane in ('bcout', 'bcin', 'd5'):
+            self.lane(lane, status='approved', step='d5_pass')
+        text = status.summary_text(2977)
+        self.assertIn('— ✅ 較正完了', text.splitlines()[0])
+        self.assertNotIn('最終承認待ち', text)
+
+    def test_old_coordinator_approval_action_is_invalidated(self):
+        parent = {
+            'status': 'awaiting_final_approval', 'finished': True,
+            'mode': 'lane_coordinator', 'step': 'lanes',
+        }
+        with mock.patch.object(status.calib_approval, 'build_subject', return_value={}), \
+             mock.patch.object(status.calib_approval, 'subject_sha', return_value='12345678abcd'):
+            label = status._action_status(
+                2977, 'awaiting_final_approval:12345678', parent, [('', parent)],
+            )
+        self.assertEqual(label, '全体承認は不要・各レーンで承認')
+
     def test_parent_update_uses_original_ts_and_deduplicates(self):
         self.lane('hodo')
         self.thread()

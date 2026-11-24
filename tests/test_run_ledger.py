@@ -305,6 +305,16 @@ class SnapshotTests(unittest.TestCase):
     def subject(self, run, state):
         return {'families': ['hodo'], 'missing': [], 'params': [], 'unverified': [], 'open_channel_flags': []}
 
+    def test_coordinator_done_is_labeled_calibration_complete(self):
+        self.write('calib_dispatch_state.json', {
+            'status': 'done', 'finished': True, 'mode': 'lane_coordinator',
+            'lanes': {'bcin': 'approved', 'bcout': 'approved', 'd5': 'approved'},
+        })
+        result = calib_snapshot.snapshot_run(
+            1, folder=self.root, subject_builder=self.subject,
+        )
+        self.assertEqual(result['parent']['label'], '較正完了')
+
     def test_stale_approval_is_reported_without_modifying_state(self):
         path = self.write('calib_dispatch_state.json', {'status': 'approved', 'plan': {'steps': [{'name': 'hodo_t0'}]}, 'approval': {'subject_sha': 'old'}})
         before = path.read_bytes(), path.stat().st_mtime_ns

@@ -38,8 +38,10 @@ def phase_of(state):
             return "stopped", "❌ 自動処理失敗（ログ参照）"
     if status == "approved":
         return "approved", "✅ 承認済み"
-    if status in ("awaiting_final_approval", "done"):
-        return "awaiting", "☑ 処理完了・最終承認待ち"
+    if status == "awaiting_final_approval":
+        return "awaiting", "☑ レーン最終承認待ち"
+    if status == "done":
+        return "complete", "✅ 較正完了"
     if status == "held":
         if hold.get("decision") == "stop":
             return "stopped", "⏸ 停止中（ユーザー操作）"
@@ -65,6 +67,8 @@ def overall_phase(phases):
         return "状態記録なし"
     if "auto_done" in phases and all(p in ("auto_done", "approved") for p in phases):
         return "✅ 自動処理完了（承認不要）"
+    if "complete" in phases and all(p in ("complete", "approved") for p in phases):
+        return "✅ 較正完了"
     if all(p == "approved" for p in phases):
         return "✅ 承認済み"
     if "check" in phases:
@@ -180,7 +184,12 @@ def summary_text(run):
         lines.append(line)
         if state.get("updated_at"):
             stamps.append(str(state["updated_at"]))
-    heading = f"*E72 Calibration · run{run:05d}* — {overall_phase(phases)}"
+    overall = (
+        "✅ 較正完了"
+        if parent.get("mode") == "lane_coordinator" and parent.get("status") == "done"
+        else overall_phase(phases)
+    )
+    heading = f"*E72 Calibration · run{run:05d}* — {overall}"
     lines.insert(0, heading)
     if any(p in ("waiting", "check", "awaiting") for p in phases):
         action_notes = [
@@ -403,6 +412,11 @@ def _action_status(run, key, parent, states):
                 continue
             if subject_sha.startswith(short_sha):
                 matches.append((lane, state))
+        if any(
+            not lane and state.get("mode") == "lane_coordinator"
+            for lane, state in matches
+        ):
+            return "全体承認は不要・各レーンで承認"
         lane_states = [state for lane, state in states if lane]
         global_approved = (
             parent.get("status") == "approved" and lane_states

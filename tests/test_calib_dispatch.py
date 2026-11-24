@@ -740,30 +740,30 @@ p.write_text(json.dumps(st) + '\\n')
         self.assertFalse((self.root / 'next').exists())
 
     def test_approve_and_revoke(self):
-        state = self.run_to_awaiting('pass\n')
+        state = self.run_to_awaiting('pass\n', steps=self.SEQ_STEPS)
         self.assertTrue(state['finished'])
         blocked = self.dispatch("resume")
         self.assertEqual(blocked.returncode, 1)
         self.seed_subject_files(hodo=True, dc=True)
         approved = self.dispatch_extra("approve", "--note", "looks ok")
         self.assertEqual(approved.returncode, 0, approved.stderr)
-        state = json.loads(self.state.read_text())
+        state = json.loads(self.primary_state_path().read_text())
         self.assertEqual(state['status'], 'approved')
         self.assertIn('subject_sha', state['approval'])
         revoked = self.dispatch_extra("revoke", "--reason", "recheck")
         self.assertEqual(revoked.returncode, 0, revoked.stderr)
-        state = json.loads(self.state.read_text())
+        state = json.loads(self.primary_state_path().read_text())
         self.assertEqual(state['status'], 'awaiting_final_approval')
         self.assertNotIn('approval', state)
 
     def test_approve_rejects_missing_subject(self):
-        self.run_to_awaiting('pass\n')
+        self.run_to_awaiting('pass\n', steps=self.SEQ_STEPS)
         approved = self.dispatch("approve")
         self.assertEqual(approved.returncode, 1, approved.stdout + approved.stderr)
         self.assertIn("subject incomplete", approved.stdout + approved.stderr)
 
     def test_approve_rejects_stale_subject_sha(self):
-        self.run_to_awaiting('pass\n')
+        self.run_to_awaiting('pass\n', steps=self.SEQ_STEPS)
         self.seed_subject_files(hodo=True, dc=True)
         bad = self.dispatch_extra(
             "approve", "--subject-sha", "deadbeefdeadbeef",
@@ -777,7 +777,7 @@ p.write_text(json.dumps(st) + '\\n')
             [
                 sys.executable, "-c",
                 "import json; from common.lib import calib_approval; "
-                f"st=json.loads(open({str(self.state)!r}).read()); "
+                f"st=json.loads(open({str(self.primary_state_path())!r}).read()); "
                 "print(calib_approval.subject_sha("
                 "calib_approval.build_subject(1, st)))",
             ],
@@ -788,16 +788,16 @@ p.write_text(json.dumps(st) + '\\n')
         sha = probe.stdout.strip()
         ok = self.dispatch_extra("approve", "--subject-sha", sha)
         self.assertEqual(ok.returncode, 0, ok.stderr)
-        self.assertEqual(json.loads(self.state.read_text())['status'], 'approved')
+        self.assertEqual(json.loads(self.primary_state_path().read_text())['status'], 'approved')
 
     def test_legacy_finished_status_treated_as_awaiting(self):
-        state = self.run_to_awaiting('pass\n')
+        state = self.run_to_awaiting('pass\n', steps=self.SEQ_STEPS)
         state['status'] = 'finished'
-        self.state.write_text(json.dumps(state) + '\n')
+        self.primary_state_path().write_text(json.dumps(state) + '\n')
         self.seed_subject_files(hodo=True, dc=True)
         approved = self.dispatch("approve")
         self.assertEqual(approved.returncode, 0, approved.stderr)
-        self.assertEqual(json.loads(self.state.read_text())['status'], 'approved')
+        self.assertEqual(json.loads(self.primary_state_path().read_text())['status'], 'approved')
 
 
 if __name__ == '__main__':

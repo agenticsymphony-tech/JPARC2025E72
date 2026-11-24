@@ -1302,6 +1302,45 @@ def resolve_approval_state(run, expected_subject_sha=None):
 
 
 #_____________________________________________________________________________
+def sync_coordinator_completion(run):
+    """Mark a lane coordinator done after every participating lane is approved."""
+    parent = read_state(run, lane="")
+    if not isinstance(parent, dict) or parent.get("mode") != "lane_coordinator":
+        return False
+
+    lane_statuses = collect_lane_statuses(run)
+    configured_lanes = set((parent.get("lanes") or {}).keys())
+    if not configured_lanes:
+        return False
+    required_statuses = {
+        lane: lane_statuses.get(lane) for lane in configured_lanes
+    }
+    approvals_complete = all(
+        status == "approved" for status in required_statuses.values()
+    )
+    lanes_process_complete = all(
+        status in {"approved", "done", "awaiting_final_approval", "finished"}
+        for status in required_statuses.values()
+    )
+    if approvals_complete:
+        parent.update(
+            status="done", finished=True, rc=runner.EXIT_OK,
+            lanes=required_statuses, updated_at=utc_now(),
+        )
+        parent.pop("approval", None)
+        write_state(run, parent, lane="")
+        return True
+    if lanes_process_complete:
+        parent.update(
+            status=calib_approval.STATUS_AWAITING, finished=True,
+            lanes=required_statuses, updated_at=utc_now(),
+        )
+        parent.pop("approval", None)
+        write_state(run, parent, lane="")
+    return False
+
+
+#_____________________________________________________________________________
 def do_approve(cfg, note, via, user_id, expected_subject_sha=None):
     via = via or "cli"
     st, state_lane = resolve_approval_state(
@@ -1314,6 +1353,11 @@ def do_approve(cfg, note, via, user_id, expected_subject_sha=None):
                 "the viewed approval subject; reload the latest QA message"
             )
         runner.fail(f"run{cfg['run']:05d}: not started; cannot approve")
+    if not state_lane and st.get("mode") == "lane_coordinator":
+        runner.fail(
+            f"run{cfg['run']:05d}: coordinator has no separate final approval; "
+            "approve the QA message for each lane"
+        )
     steps = (st.get("plan") or {}).get("steps") or []
     raw_steps = [{row["name"]: row.get("opts") or {}} if isinstance(row, dict) and "name" in row else row
                  for row in steps]
@@ -1409,11 +1453,16 @@ def do_approve(cfg, note, via, user_id, expected_subject_sha=None):
         "note": note,
         "lane": state_lane or None,
     })
+    run_complete = sync_coordinator_completion(cfg["run"])
     where = f" lane={state_lane}" if state_lane else ""
     runner.info(
         f"run{cfg['run']:05d}: approved{where} "
         f"(subject_sha={sha[:8]}… via={via})"
     )
+    if run_complete:
+        runner.info(
+            f"run{cfg['run']:05d}: all calibration lanes approved; run complete"
+        )
     sys.exit(runner.EXIT_OK)
 
 
@@ -1430,6 +1479,11 @@ def do_revoke(cfg, reason, expected_subject_sha=None):
                 "the viewed approval subject; reload the latest QA message"
             )
         runner.fail(f"run{cfg['run']:05d}: not started; cannot revoke")
+    if not state_lane and st.get("mode") == "lane_coordinator":
+        runner.fail(
+            f"run{cfg['run']:05d}: coordinator has no separate approval; "
+            "revoke approval on the relevant lane QA message"
+        )
     if not calib_approval.is_process_complete(st):
         runner.fail(
             f"run{cfg['run']:05d}: status={st.get('status')!r} "
@@ -1457,6 +1511,7 @@ def do_revoke(cfg, reason, expected_subject_sha=None):
         "reason": reason,
         "lane": state_lane or None,
     })
+    sync_coordinator_completion(cfg["run"])
     runner.info(f"run{cfg['run']:05d}: approval revoked ({reason})")
     sys.exit(runner.EXIT_OK)
 
@@ -2370,6 +2425,8 @@ def run_lane_coordinator(cfg, dry_run, lane_steps: dict, *, prior_lanes=None):
         sys.exit(worst if worst else runner.EXIT_FAIL)
 
     worst = runner.worst([e["rc"] for e in hist]) if hist else runner.EXIT_OK
+    final_lane_statuses = dict(status)
+    final_lane_statuses.update(collect_lane_statuses(run))
     base = {
         "run": run,
         "index": len(hist) - 1 if hist else -1,
@@ -2378,7 +2435,7 @@ def run_lane_coordinator(cfg, dry_run, lane_steps: dict, *, prior_lanes=None):
         "rc": worst,
         "finished": True,
         "status": calib_approval.STATUS_AWAITING,
-        "lanes": dict(status),
+        "lanes": final_lane_statuses,
         "mode": "lane_coordinator",
         "steps": list(hist),
         "updated_at": utc_now(),
@@ -2386,8 +2443,16 @@ def run_lane_coordinator(cfg, dry_run, lane_steps: dict, *, prior_lanes=None):
         "plan": plan_of(cfg),
     }
     if not dry_run:
-        mark_awaiting_final(run, base, automatic=bool(cfg.get("auto")))
-    runner.info("calib_dispatch lane coordinator complete " + ("(automatic; no approval required)" if cfg.get("auto") else "(awaiting final)"))
+        if cfg.get("auto"):
+            mark_awaiting_final(run, base, automatic=True)
+        else:
+            write_state(run, base, lane="")
+            sync_coordinator_completion(run)
+    runner.info(
+        "calib_dispatch lane coordinator complete "
+        + ("(automatic; no approval required)" if cfg.get("auto")
+           else "(lane QA approvals only; no aggregate approval)")
+    )
     sys.exit(worst)
 
 

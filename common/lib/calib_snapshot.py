@@ -9,7 +9,7 @@ from . import calib_approval, config
 
 LABELS = {
     'running': '実行中', 'held': '保留', 'failed': '失敗', 'error': '失敗',
-    'stopped': '停止', 'done': '対象工程の処理完走（承認は別）',
+    'stopped': '停止', 'done': '処理完了',
     'awaiting_final_approval': '最終確認待ち', 'finished': '最終確認待ち',
     'approved': '対象範囲の承認済み', 'pending': '待機中', 'queued': '待機中',
 }
@@ -32,7 +32,12 @@ def _entry(run, path, subject_builder):
     except (OSError, ValueError) as error:
         return {'status': 'unknown', 'label': '未確認（状態を読めない）', 'error': type(error).__name__}
     status = calib_approval.effective_status(state)
-    result = {'status': status, 'raw_status': state['status'], 'label': LABELS.get(status, f'未確認 ({status})'),
+    label = LABELS.get(status, f'未確認 ({status})')
+    if status == 'done' and state.get('mode') == 'lane_coordinator':
+        label = '較正完了'
+    elif status == 'done' and state.get('approval_mode') == 'auto':
+        label = '自動処理完了（承認不要）'
+    result = {'status': status, 'raw_status': state['status'], 'label': label,
               'step': state.get('step'), 'updated_at': state.get('updated_at'), 'rc': state.get('rc'),
               'process_complete': calib_approval.is_process_complete(state) or status == 'done',
               'particle': calib_approval.particle_suffix(state)[0],

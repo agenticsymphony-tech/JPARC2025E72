@@ -205,6 +205,89 @@ class LaneSemanticsTests(unittest.TestCase):
         self.assertEqual(spawned, ["bcout", "bcin", "d5"])
         self.assertGreaterEqual(poll_count, 2)
 
+    def test_lane_approvals_finish_coordinator_without_aggregate_approval(self):
+        run = 20
+        parent = {
+            "run": run, "mode": "lane_coordinator",
+            "status": "awaiting_final_approval", "finished": True,
+            "lanes": {"bcout": "approved", "bcin": "approved", "d5": "awaiting_final_approval"},
+            "plan": {"steps": [{"name": "d5_pass", "opts": {}}]},
+        }
+        self.cd.write_state(run, parent, lane="")
+        self._write_lane(run, "bcout", {"status": "approved", "finished": True, "run": run})
+        self._write_lane(run, "bcin", {"status": "approved", "finished": True, "run": run})
+        self._write_lane(run, "d5", {"status": "awaiting_final_approval", "finished": True, "run": run})
+
+        self.assertFalse(self.cd.sync_coordinator_completion(run))
+        self.assertEqual(self.cd.read_state(run, lane="").get("status"), "awaiting_final_approval")
+
+        self._write_lane(run, "d5", {"status": "approved", "finished": True, "run": run})
+        self.assertTrue(self.cd.sync_coordinator_completion(run))
+        completed = self.cd.read_state(run, lane="")
+        self.assertEqual(completed.get("status"), "done")
+        self.assertTrue(completed.get("finished"))
+
+    def test_coordinator_aggregate_approval_is_rejected(self):
+        run = 21
+        parent = {
+            "run": run, "mode": "lane_coordinator",
+            "status": "awaiting_final_approval", "finished": True,
+        }
+        cfg = {"run": run}
+        with mock.patch.object(self.cd, "resolve_approval_state", return_value=(parent, "")):
+            with self.assertRaises(SystemExit) as caught:
+                self.cd.do_approve(cfg, None, "cli", None, None)
+        self.assertNotEqual(caught.exception.code, 0)
+
+    def test_coordinator_does_not_send_aggregate_approval(self):
+        run = 22
+        cfg = {
+            "run": run,
+            "steps": ["dc_t0", {"dc_t0": {"bcin": True}}, "d5_align"],
+            "session": {}, "kaon": True, "local": True, "auto": False,
+            "force": False, "max_iter": 10,
+        }
+        lane_steps = {
+            "bcout": ["dc_t0"], "bcin": [{"dc_t0": {"bcin": True}}],
+            "d5": ["d5_align"],
+        }
+
+        class FakeProc:
+            def poll(self):
+                return 0
+
+            def wait(self, timeout=None):
+                return 0
+
+            def terminate(self):
+                return None
+
+        def fake_spawn(_cfg, lane, _steps, _dry_run):
+            self._write_lane(run, lane, {
+                "status": "awaiting_final_approval", "finished": True, "run": run,
+            })
+            return FakeProc()
+
+        approval_waits = 0
+
+        def approve_dc_lanes(_seconds):
+            nonlocal approval_waits
+            approval_waits += 1
+            lane = "bcout" if approval_waits == 1 else "bcin"
+            self._write_lane(run, lane, {
+                "status": "approved", "finished": True, "run": run,
+            })
+
+        with mock.patch.object(self.cd, "spawn_lane_worker", side_effect=fake_spawn), \
+             mock.patch.object(self.cd.time, "sleep", side_effect=approve_dc_lanes), \
+             mock.patch.object(self.cd, "mark_awaiting_final") as final_approval:
+            with self.assertRaises(SystemExit) as caught:
+                self.cd.run_lane_coordinator(cfg, False, lane_steps)
+        self.assertEqual(caught.exception.code, 0)
+        final_approval.assert_not_called()
+        parent = self.cd.read_state(run, lane="")
+        self.assertEqual(parent.get("status"), "awaiting_final_approval")
+
     def test_coordinator_outcome_stop_held_not_done(self):
         run = 13
         self._write_lane(run, "bcout", {
