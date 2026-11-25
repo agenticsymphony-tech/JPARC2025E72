@@ -20,8 +20,13 @@ Per label (= map generation):
   * residual (sampled entries): per-layer mean of q*r_t and per-pad |<r_t>|
       r_t = residual_x*cos(phi) - residual_z*sin(phi),
       phi = atan2(hitpos_x, hitpos_z - Z_TARGET)  (helix_inclusive_tangent_phi_v1)
+    Residual sampling uses at most --res-chunks non-overlapping chunks of
+    --res-chunk-size entries. If the file is shorter than that budget, every
+    entry is read once (chunk-sized steps). If longer, starts are spaced so
+    adjacent ranges never overlap (thinning).
 Selection = compare_charge_beamthrough (|dz|<0.05, nhtrack>=15,
 |mom0-p_beam|<max(0.12,0.2 p_beam); no is_beam cut).
+Pad n>=50 uses non-duplicated hit counts from those ranges (not unique events).
 
 Output: /group/had/sks/Users/sryuta/tmp/tpcpos_iter/tpcpos_iter_eval[_TAG].pdf and .txt
         (with --img the PDF goes to RESULTS_IMG/run00000/tpcpos_iter/; the .txt always stays in tmp)
@@ -32,7 +37,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 import awkward as ak
 import matplotlib
@@ -81,22 +86,40 @@ def load_momentum(path: Path) -> Dict[int, np.ndarray]:
 
 
 def residual_chunk_starts(n_entries: int, n_chunks: int, chunk: int) -> np.ndarray:
-    """Return sampled entry starts without overlapping any read ranges."""
+    """Return sampled entry starts without overlapping any read ranges.
+
+    Adjacent ranges [start, start+chunk) never overlap. Empty input yields no
+    starts. Short input is covered once with steps of size chunk. Long input
+    keeps n_chunks starts from 0 to n_entries-chunk with integer spacing
+    >= chunk (thinning).
+    """
     if n_chunks <= 0 or chunk <= 0:
         raise ValueError("n_chunks and chunk must be positive")
-    if n_entries == 0:
-        return np.array([0], dtype=np.int64)
     if n_entries < 0:
         raise ValueError("n_entries cannot be negative")
+    if n_entries == 0:
+        return np.array([], dtype=np.int64)
     if n_entries < n_chunks * chunk:
         return np.arange(0, n_entries, chunk, dtype=np.int64)
-    return np.linspace(0, n_entries - chunk, n_chunks).astype(np.int64)
+    if n_chunks == 1:
+        return np.array([0], dtype=np.int64)
+    # Integer spacing so start[i+1] - start[i] >= chunk when n >= n_chunks*chunk.
+    span = n_entries - chunk
+    starts = (np.arange(n_chunks, dtype=np.int64) * span) // (n_chunks - 1)
+    starts[-1] = span
+    return starts
 
 
-def load_residual(path: Path, n_chunks: int, chunk: int, all_tracks: bool = False):
-    """Sampled per-hit (layer, row-free pad key not needed) q*r_t and per-pad mean r_t."""
+def load_residual(
+    path: Path, n_chunks: int, chunk: int, all_tracks: bool = False
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, Dict[str, int]]:
+    """Sampled per-hit q*r_t and per-pad mean r_t from non-overlapping entry ranges.
+
+    pad_n counts hits without double-reading the same entry (ranges do not
+    overlap). The pad n>=50 cut is on that hit count, not unique events.
+    """
     t = uproot.open(path)["tpc"]
-    n = t.num_entries
+    n = int(t.num_entries)
     starts = residual_chunk_starts(n, n_chunks, chunk)
     br = ["run_number", "nhtrack", "helix_dz", "mom0", "charge", "hitlayer",
           "residual_x", "residual_z", "hitpos_x", "hitpos_z", "track_cluster_row_center"]
@@ -105,8 +128,16 @@ def load_residual(path: Path, n_chunks: int, chunk: int, all_tracks: bool = Fals
     pad_sum: Dict[int, float] = {}
     pad_n: Dict[int, int] = {}
     rt_all = []
+    n_entries_read = 0
+    unique_entries: set[int] = set()
+    n_hits_selected = 0
     for s in starts:
-        a = t.arrays(br, entry_start=int(s), entry_stop=int(s + chunk))
+        stop = min(int(s) + chunk, n)
+        if stop <= int(s):
+            continue
+        n_entries_read += stop - int(s)
+        unique_entries.update(range(int(s), stop))
+        a = t.arrays(br, entry_start=int(s), entry_stop=stop)
         runs = ak.to_numpy(a["run_number"])
         pb = np.array([SPEC[int(r)].p_beam if int(r) in SPEC else np.nan for r in runs])
         pb_tr = ak.broadcast_arrays(pb, a["mom0"])[0]
@@ -125,6 +156,7 @@ def load_residual(path: Path, n_chunks: int, chunk: int, all_tracks: bool = Fals
         rt = rx * np.cos(phi) - rz * np.sin(phi)
         ok = np.isfinite(rt) & (ly >= 0) & (ly < N_LAYER)
         ly, rt, qq, rc = ly[ok], rt[ok], qq[ok], rc[ok]
+        n_hits_selected += int(ly.size)
         np.add.at(lay_sum, ly, qq * rt)
         np.add.at(lay_n, ly, 1)
         key = ly * 1000 + rc
@@ -135,9 +167,18 @@ def load_residual(path: Path, n_chunks: int, chunk: int, all_tracks: bool = Fals
             pad_sum[k] = pad_sum.get(k, 0.0) + sm
             pad_n[k] = pad_n.get(k, 0) + int(c)
         rt_all.append(rt[np.abs(rt) < 5])
+    # pad_n is hit count without entry double-read; not unique-event statistics.
     pad_mean = np.array([pad_sum[k] / pad_n[k] for k in pad_sum if pad_n[k] >= 50])
-    rt_all = np.concatenate(rt_all)
-    return lay_sum / np.maximum(lay_n, 1), pad_mean, rt_all
+    rt_cat = np.concatenate(rt_all) if rt_all else np.array([], dtype=np.float64)
+    qa = {
+        "n_entries": n,
+        "n_starts": int(len(starts)),
+        "n_entries_read": int(n_entries_read),
+        "n_unique_entries": int(len(unique_entries)),
+        "n_hits_selected": int(n_hits_selected),
+        "n_pads_ge50": int(pad_mean.size),
+    }
+    return lay_sum / np.maximum(lay_n, 1), pad_mean, rt_cat, qa
 
 
 def fit_eps_b(med: Dict[int, float]):
@@ -176,9 +217,9 @@ def main() -> int:
         print(f"[eval] {lab}: {p}", flush=True)
         mom = load_momentum(p)
         med = {r: float(np.median(v)) if len(v) > 50 else np.nan for r, v in mom.items()}
-        lay, padm, rt = load_residual(p, args.res_chunks, args.res_chunk_size)
+        lay, padm, rt, qa = load_residual(p, args.res_chunks, args.res_chunk_size)
         eps, b = fit_eps_b(med)
-        res[lab] = dict(mom=mom, med=med, lay=lay, padm=padm, rt=rt, eps=eps, b=b)
+        res[lab] = dict(mom=mom, med=med, lay=lay, padm=padm, rt=rt, qa=qa, eps=eps, b=b)
 
     out_dir = (RESULTS_IMG / "run00000" / "tpcpos_iter") if args.img else SCRATCH_OUT
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -191,13 +232,31 @@ def main() -> int:
     for lab, p in zip(labels, paths):
         lines.append(f"  {lab}: {p}")
     lines.append("")
+    lines.append(
+        "residual sampling: non-overlapping entry chunks "
+        f"(res-chunks={args.res_chunks}, res-chunk-size={args.res_chunk_size}); "
+        "pad n>=50 uses non-duplicated hit counts"
+    )
+    lines.append(
+        f"{'label':>12} {'n_entries':>10} {'n_starts':>8} {'n_read':>8} "
+        f"{'n_unique':>8} {'n_hits':>8} {'pads>=50':>8}"
+    )
+    for lab in labels:
+        qa = res[lab]["qa"]
+        lines.append(
+            f"{lab:>12} {qa['n_entries']:10d} {qa['n_starts']:8d} {qa['n_entries_read']:8d} "
+            f"{qa['n_unique_entries']:8d} {qa['n_hits_selected']:8d} {qa['n_pads_ge50']:8d}"
+        )
+    lines.append("")
     lines.append(f"fit (p_beam>={MIN_P_FIT}): 1/p_meas-1/p_beam = -eps/p_beam + q*b")
     lines.append(f"{'label':>12} {'eps':>9} {'b[1/GeV]':>9} {'|<rt>|pad med':>14} "
                  f"{'rt rms':>7} {'max|q*rt| layer':>15}")
     for lab in labels:
         d = res[lab]
-        lines.append(f"{lab:>12} {d['eps']:+9.4f} {d['b']:+9.4f} {np.median(np.abs(d['padm'])):14.4f} "
-                     f"{np.std(d['rt']):7.4f} {np.max(np.abs(d['lay'])):15.4f}")
+        pad_med = np.median(np.abs(d["padm"])) if d["padm"].size else float("nan")
+        rt_rms = np.std(d["rt"]) if d["rt"].size else float("nan")
+        lines.append(f"{lab:>12} {d['eps']:+9.4f} {d['b']:+9.4f} {pad_med:14.4f} "
+                     f"{rt_rms:7.4f} {np.max(np.abs(d['lay'])):15.4f}")
     lines.append("")
     lines.append("per-run width (q84-q16)/2 of mom0/p_beam, median over runs: "
                  + "  ".join(f"{lab}={np.median([np.diff(np.percentile(v / SPEC[r].p_beam, [16, 84]))[0] / 2 for r, v in res[lab]['mom'].items() if len(v) > 50]):.4f}" for lab in labels))
@@ -210,8 +269,10 @@ def main() -> int:
         lines.append("")
         lines.append("multi-pion (HTOF6) inclusive residual, all tracks")
         lines.append(f"{'label':>12} {'|<rt>|pad med':>14} {'rt rms':>7} {'max|q*rt| layer':>15}")
-        for hl, (lay, padm, rt) in hres.items():
-            lines.append(f"{hl:>12} {np.median(np.abs(padm)):14.4f} {np.std(rt):7.4f} {np.max(np.abs(lay)):15.4f}")
+        for hl, (lay, padm, rt, _qa) in hres.items():
+            pad_med = np.median(np.abs(padm)) if padm.size else float("nan")
+            rt_rms = np.std(rt) if rt.size else float("nan")
+            lines.append(f"{hl:>12} {pad_med:14.4f} {rt_rms:7.4f} {np.max(np.abs(lay)):15.4f}")
     lines.append("")
     lines.append("charge-pair median(mom0)/p_beam  [(+) - (-)] per species/|p|")
     pairs: Dict[tuple, Dict[int, List[int]]] = {}
@@ -282,10 +343,12 @@ def main() -> int:
         for lab in labels:
             d = res[lab]
             ax[0].plot(np.arange(N_LAYER), d["lay"], "o-", ms=3, label=lab)
-            ax[1].hist(d["padm"], bins=np.linspace(-1, 1, 81), histtype="step",
-                       label=f"{lab} med|.|={np.median(np.abs(d['padm'])):.3f}")
-            ax[2].hist(d["rt"], bins=np.linspace(-3, 3, 121), histtype="step",
-                       label=f"{lab} rms={np.std(d['rt']):.3f}")
+            if d["padm"].size:
+                ax[1].hist(d["padm"], bins=np.linspace(-1, 1, 81), histtype="step",
+                           label=f"{lab} med|.|={np.median(np.abs(d['padm'])):.3f}")
+            if d["rt"].size:
+                ax[2].hist(d["rt"], bins=np.linspace(-3, 3, 121), histtype="step",
+                           label=f"{lab} rms={np.std(d['rt']):.3f}")
         ax[0].axhline(0, c="k", lw=0.8)
         ax[0].set_xlabel("layer")
         ax[0].set_ylabel("mean q*r_t [mm]")
