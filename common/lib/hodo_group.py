@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -98,6 +100,176 @@ def resolve_representative_input(run: int, default_path, config_dir=None):
     if group:
         return input_path(group["name"], group["representative_run"]), group
     return Path(default_path), None
+
+
+#_____________________________________________________________________________
+def parameter_setup_order(group: dict[str, Any]) -> list[tuple[int, int | None]]:
+    """Initialize the representative first, then point members to its params."""
+    runs = group["runs"]
+    representative = group["representative_run"]
+    if representative not in runs:
+        raise ValueError("HODO_GROUP.representative_run must be a member of runs")
+    return [(representative, None)] + [
+        (run, representative) for run in runs if run != representative
+    ]
+
+
+def _copy_user_param_if_missing(source: Path, target: Path) -> bool:
+    """Publish a complete per-run UserParam without replacing an existing file."""
+    if target.is_file():
+        return False
+    target.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=target.parent,
+    )
+    os.close(descriptor)
+    temporary = Path(temporary_name)
+    try:
+        shutil.copy2(source, temporary)
+        if target.is_file():
+            return False
+        os.replace(temporary, target)
+        return True
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+#_____________________________________________________________________________
+def prepare_group_user_params(group: dict[str, Any]) -> list[Path]:
+    """Ensure each group member has its own run-named UserParam file.
+
+    The representative is seeded from the standard example when absent.
+    Missing member files are copied from the representative; existing member
+    files are preserved. Legacy top-level run files are copied into the
+    canonical e72 directory without changing their contents.
+    """
+    from . import beam_run_condition as brc
+
+    runs = group["runs"]
+    representative = int(group["representative_run"])
+    if representative not in runs:
+        raise ValueError("HODO_GROUP.representative_run must be a member of runs")
+
+    user_dir = config.PARAM_DIR / "USER" / config.SUB_DIR
+    template_candidates = (
+        config.PARAM_DIR / "USER" / "example" / "UserParam_e72_example",
+        config.PARAM_DIR / "USER" / "UserParam_e72_example",
+    )
+
+    def canonical_path(run: int) -> Path:
+        return user_dir / f"UserParam_run{run:05d}"
+
+    created = []
+    representative_path = canonical_path(representative)
+    if not representative_path.is_file():
+        template = next((path for path in template_candidates if path.is_file()), None)
+        if template is None:
+            raise FileNotFoundError(
+                "UserParam example not found: "
+                + ", ".join(str(path) for path in template_candidates)
+            )
+        legacy = next(
+            (path for path in brc.user_param_paths(representative)
+             if path.is_file() and path != representative_path),
+            None,
+        )
+        source = legacy or template
+        if _copy_user_param_if_missing(source, representative_path):
+            created.append(representative_path)
+
+    if not representative_path.is_file():
+        raise FileNotFoundError(
+            f"representative UserParam was not created: {representative_path}"
+        )
+
+    from . import calib_runlist
+
+    representative_windows = calib_runlist.parse_tdc_windows(representative_path)
+    required_window_keys = calib_runlist.HODO_TDC_KEYS
+    missing_rep_keys = [
+        key for key in required_window_keys if key not in representative_windows
+    ]
+    if missing_rep_keys:
+        raise ValueError(
+            f"representative UserParam {representative_path} is missing Hodo TDC "
+            f"keys: {missing_rep_keys}"
+        )
+
+    conflicts = []
+    for run in runs:
+        run = int(run)
+        if run == representative:
+            continue
+        existing = next(
+            (path for path in brc.user_param_paths(run) if path.is_file()),
+            None,
+        )
+        if existing is None:
+            continue
+        member_windows = calib_runlist.parse_tdc_windows(existing)
+        differing_keys = [
+            key for key in required_window_keys
+            if member_windows.get(key) != representative_windows[key]
+        ]
+        if differing_keys:
+            conflicts.append(
+                f"run{run:05d} ({existing.name}): {differing_keys}"
+            )
+    if conflicts:
+        raise ValueError(
+            f"existing group member Hodo windows differ from representative "
+            f"run{representative:05d}: " + "; ".join(conflicts)
+        )
+
+    for run in runs:
+        run = int(run)
+        if run == representative:
+            continue
+        target = canonical_path(run)
+        if target.is_file():
+            continue
+        legacy = next(
+            (path for path in brc.user_param_paths(run)
+             if path.is_file() and path != target),
+            None,
+        )
+        source = legacy or representative_path
+        if _copy_user_param_if_missing(source, target):
+            created.append(target)
+        if not target.is_file():
+            raise FileNotFoundError(f"group member UserParam was not created: {target}")
+
+    return created
+
+
+#_____________________________________________________________________________
+def group_for_run(run: int, config_dir=None) -> dict[str, Any] | None:
+    """Find the unique Hodo group containing `run`."""
+    if config_dir is None:
+        config_dir = Path(__file__).resolve().parents[2] / "calibration" / "caliblist"
+    matches = []
+    for path in sorted(Path(config_dir).glob("*.yml")):
+        group = load_group(path)
+        if group and int(run) in group["runs"]:
+            matches.append(group)
+    if len(matches) > 1:
+        names = ", ".join(group["name"] for group in matches)
+        raise ValueError(f"run{int(run):05d} belongs to multiple Hodo groups: {names}")
+    return matches[0] if matches else None
+
+
+#_____________________________________________________________________________
+def group_for_name(name: str, config_dir=None) -> dict[str, Any] | None:
+    """Find a Hodo group by its caliblist filename stem."""
+    if config_dir is None:
+        config_dir = Path(__file__).resolve().parents[2] / "calibration" / "caliblist"
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", str(name)):
+        raise ValueError(f"invalid Hodo group name: {name!r}")
+    path = Path(config_dir) / f"{name}.yml"
+    group = load_group(path) if path.is_file() else None
+    if group is not None and group["name"] != str(name):
+        raise ValueError(f"Hodo group name mismatch in {path}")
+    return group
 
 
 #_____________________________________________________________________________

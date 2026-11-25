@@ -39,10 +39,9 @@ def decode_after_restore(run, suffix, runlist=None, group=None):
     if group:
         if runlist is not None:
             runner.fail("--hodo-runlist cannot select only one member of a Hodo group")
-        for member_run in group["runs"]:
+        for member_run, reference_run in hodo_group.parameter_setup_order(group):
             calib_runlist.run_create_runlist(
-                "--hodo", member_run, suffix,
-                ref=group["representative_run"],
+                "--hodo", member_run, suffix, ref=reference_run,
             )
             member_list = calib_runlist.hodo_runlist_path(member_run)
             if not member_list.is_file():
@@ -83,6 +82,14 @@ def main():
     group = group_for_run(a.run, a.group_config)
     if group:
         os.environ["E72_HODO_GROUP_NAME"] = group["name"]
+        try:
+            created_params = hodo_group.prepare_group_user_params(group)
+        except (OSError, TypeError, ValueError) as error:
+            runner.fail(f"Hodo group UserParam preparation failed: {error}")
+        runner.info(
+            f"Hodo group {group['name']}: prepared {len(created_params)} missing "
+            f"run-specific UserParam file(s)"
+        )
     journal = hodo_hdphc_rounds.load_journal(a.run)
     rounds = {int(e["round"]) for e in journal}
     if a.round not in rounds:

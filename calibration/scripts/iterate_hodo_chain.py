@@ -99,11 +99,12 @@ def stage_prepare_and_decode(run, kaon, stage, *, local, dry_run, group=None):
     """Prepare Hodo inputs and return the representative runlist."""
     suffix = calib_runlist.hodo_suffix(kaon, stage)
     runs = group["runs"] if group else [run]
-    representative = group["representative_run"] if group else None
+    setup_order = (hodo_group.parameter_setup_order(group)
+                   if group else [(run, None)])
     runlists = []
-    for member_run in runs:
+    for member_run, reference_run in setup_order:
         calib_runlist.run_create_runlist(
-            "--hodo", member_run, suffix, ref=representative, dry_run=dry_run,
+            "--hodo", member_run, suffix, ref=reference_run, dry_run=dry_run,
         )
         runlist = calib_runlist.hodo_runlist_path(member_run)
         runlists.append(runlist)
@@ -469,6 +470,14 @@ def main():
         import os
         os.environ["E72_HODO_GROUP_NAME"] = a.group["name"]
         if not a.dry_run:
+            try:
+                created_params = hodo_group.prepare_group_user_params(a.group)
+            except (OSError, TypeError, ValueError) as error:
+                runner.fail(f"Hodo group UserParam preparation failed: {error}")
+            runner.info(
+                f"Hodo group {a.group['name']}: prepared {len(created_params)} missing "
+                f"run-specific UserParam file(s)"
+            )
             ACTIVE_GROUP = a.group
             ACTIVE_STAGE = "starting"
             hodo_group.save_status(a.group["name"], {

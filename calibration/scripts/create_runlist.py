@@ -15,7 +15,7 @@ from pathlib import Path
 project_root = Path(__file__).resolve().parent.parent.parent
 sys.path.append(str(project_root))
 
-from common.lib import config
+from common.lib import config, hodo_group
 
 SCRATCH_RUNLIST_DIR = "scratch"
 BEAM_GEANT4_DIR = Path("/group/had/sks/Users/sryuta/BeamE72Geant4")
@@ -57,7 +57,7 @@ MODES = {
         "root_prefix": "BcIn",
         "yml_prefix": "bcin",
         "bin": "./bin/BcInTracking",
-        "unit": 50000,
+        "unit": 25000,
         "option": "-n 2",
         "allowed_suffixes": DC_SUFFIXES,
         "suffix_help": "0, Pi/K_tdc, Pi/K_drift, Pi/K_resi",
@@ -657,7 +657,11 @@ def setup_calibration_run(run_num: int, mode: dict, suffixes: list, ref, mom):
 
     def resolve_param_rel_path(p_key, suffix_head):
         p_info = PARAM_DEFS[p_key]
-        run_for_file = run_num if p_key == "D5MTX:" else param_run
+        run_for_file = (
+            run_num
+            if p_key == "D5MTX:" or (mode_key in ("bcin", "bcout") and p_key == "USER:")
+            else param_run
+        )
         filename = f"{p_info['prefix']}{run_for_file:05d}"
         if p_key not in NOSUFFIX_KEYS:
             filename += f"_{suffix_head}"
@@ -668,6 +672,14 @@ def setup_calibration_run(run_num: int, mode: dict, suffixes: list, ref, mom):
         tier1_abs = config.PARAM_DIR / p_info['dir'] / SUB_DIR / filename
         if tier1_abs.exists():
             return tier1_rel
+
+        if p_key == "USER:" and mode_key in ("bcin", "bcout"):
+            print(colored(
+                f"Error: run{run_num:05d} needs its own UserParam for {mode_label}: "
+                f"{tier1_abs}",
+                "red",
+            ))
+            sys.exit(1)
 
         tier3_rel = param_template_rel(p_info["dir"], p_info["tpl"])
 
@@ -949,6 +961,18 @@ def main():
         sys.exit(1)
 
     run_nums, suffixes = parse_runs_and_suffixes(mode, args.positional)
+    if mode["yml_prefix"] == "hodo" and args.ref is not None and not args.dry_run:
+        try:
+            group = hodo_group.group_for_representative_run(args.ref)
+            if group is not None and set(run_nums).intersection(group["runs"]):
+                created_params = hodo_group.prepare_group_user_params(group)
+                print(
+                    f"[HODO_GROUP] prepared {len(created_params)} missing "
+                    "run-specific UserParam file(s)"
+                )
+        except (OSError, TypeError, ValueError) as error:
+            print(colored(f"Error: Hodo group UserParam preparation failed: {error}", "red"))
+            sys.exit(1)
 
     if mode["yml_prefix"] == "tpchit":
         check_cobo_consistency()

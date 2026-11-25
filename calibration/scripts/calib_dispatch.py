@@ -43,7 +43,7 @@ from pathlib import Path
 import yaml
 
 sys.path.append(str(Path(__file__).resolve().parents[2]))
-from common.lib import calib_approval, calib_lanes, calib_yaml_io, config, runner  # noqa: E402
+from common.lib import calib_approval, calib_lanes, calib_yaml_io, config, hodo_group, runner  # noqa: E402
 from common.lib.calib_state_io import locked_path, write_json  # noqa: E402
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -462,6 +462,24 @@ def should_continue(rc, opts):
     if rc == runner.EXIT_SKIP and opts.get("allow_skip") is True:
         return True
     return False
+
+
+#_____________________________________________________________________________
+def d5_converged_path(run):
+    return (
+        Path(config.OUTPUT_DIR) / "calib" / f"run{int(run):05d}"
+        / "d5_converged.txt"
+    )
+
+
+#_____________________________________________________________________________
+def should_gate_after_step(run, name, rc, *, has_next, automatic):
+    """Wait for human review only after a successful, reviewable step."""
+    if rc != runner.EXIT_OK or automatic:
+        return False
+    if name == "d5_pass":
+        return d5_converged_path(run).is_file()
+    return has_next
 
 
 #_____________________________________________________________________________
@@ -1798,6 +1816,39 @@ def resume_start_index(st):
 
 
 #_____________________________________________________________________________
+def prepare_group_user_params(cfg, dry_run):
+    """Prepare group member UserParams before any lane in that run starts."""
+    if dry_run:
+        return
+    groups = {}
+    for index, raw in enumerate(cfg.get("steps") or []):
+        name, opts = normalize_step(raw, index)
+        group_config = (
+            opts.get("group_config")
+            if name == "hodo" or name in HODO_FINE
+            else None
+        )
+        if group_config:
+            try:
+                group = hodo_group.load_group(group_config)
+            except (OSError, TypeError, ValueError) as error:
+                runner.fail(f"invalid Hodo group config {group_config}: {error}")
+            if group is None:
+                runner.fail(f"Hodo group config has no HODO_GROUP: {group_config}")
+            groups[group["name"]] = group
+    run = int(cfg["run"])
+    for group in groups.values():
+        try:
+            created = hodo_group.prepare_group_user_params(group)
+        except (OSError, TypeError, ValueError) as error:
+            runner.fail(f"run{run:05d}: Hodo group UserParam preparation failed: {error}")
+        runner.info(
+            f"Hodo group {group['name']}: prepared {len(created)} missing "
+            f"run-specific UserParam file(s)"
+        )
+
+
+#_____________________________________________________________________________
 def run_steps(cfg, dry_run, start_index, steps_hist, label):
     """Run cfg steps from start_index; exit via sys.exit."""
     if not dry_run and calib_lanes.active_lane() == calib_lanes.LANE_D5:
@@ -1861,6 +1912,37 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
             name, opts = normalize_step(raw, i)
             command_name = name
             command_opts = opts
+        dc_steps = {
+            "dc_resi", "dc_chamber", "dc_t0", "dc_drift", "dc_ch_resi", "dc_reso",
+        }
+        if not dry_run and name in dc_steps:
+            run = int(cfg["run"])
+            detector = "BcIn" if opts.get("bcin") else "BcOut"
+            user_param = config.PARAM_DIR / "USER" / config.SUB_DIR / f"UserParam_run{run:05d}"
+            if not user_param.is_file():
+                detail = (
+                    f"missing run-specific UserParam for {detector}: {user_param}; "
+                    "prepare it from the approved run values, review it, then resume"
+                )
+                stop_history = list(steps_hist) + [
+                    {"index": i, "step": name, "opts": opts, "rc": runner.EXIT_FAIL}
+                ]
+                stopped = make_payload(
+                    run, i, name, opts, runner.EXIT_FAIL, False, stop_history, "stopped",
+                    session=session, plan=plan, unverified=unverified,
+                    hold_reason=detail,
+                )
+                write_state(run, stopped)
+                append_progress(
+                    run, "step_stop", step=name, index=i, rc=runner.EXIT_FAIL,
+                    status="stopped", stage=detail,
+                )
+                ok_slack, slack_msg = calib_approval.notify_stopped_slack(
+                    run, name, i, runner.EXIT_FAIL, detail=detail,
+                )
+                if not ok_slack:
+                    runner.warn(f"stopped Slack note failed: {slack_msg}")
+                runner.fail(detail)
         cmd = step_cmd(command_name, command_opts, cfg, dry_run)
         runner.step(f"calib_dispatch {i + 1}/{n_steps}: {name}")
         if not dry_run:
@@ -2043,8 +2125,11 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
             sys.exit(rc)
 
         # Human next-step gate: wait in-process for Slack/CLI decide.
-        # --auto / session auto: true skips gates (coarse or fine steps).
-        if not dry_run and rc == runner.EXIT_OK and i + 1 < n_steps and not cfg.get("auto"):
+        # D5 passes run through until the aligner records convergence.
+        if should_gate_after_step(
+            cfg["run"], name, rc, has_next=i + 1 < n_steps,
+            automatic=dry_run or bool(cfg.get("auto")),
+        ):
             # Refuse the gate if Socket Mode bot cannot be ensured.
             _ensure_slack_bot_for_gates(cfg, dry_run)
             hold = make_hold(
@@ -2099,6 +2184,13 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
                 )
                 continue
             if decision == "refit":
+                if name == "d5_pass":
+                    marker = d5_converged_path(cfg["run"])
+                    if marker.is_file():
+                        marker.unlink()
+                        runner.info(
+                            "D5 convergence cleared for the requested extra alignment pass"
+                        )
                 runner.info(f"step_gate refit; re-running {name}")
                 append_progress(
                     cfg["run"], "step_gate_refit",
@@ -2113,6 +2205,14 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
                 hold_source="step_gate",
             )
             step_override = None
+        elif (
+            not dry_run and name == "d5_pass" and rc == runner.EXIT_OK
+            and i + 1 < n_steps and not cfg.get("auto")
+            and not d5_converged_path(cfg["run"]).is_file()
+        ):
+            runner.info(
+                "D5 has not converged; proceeding to the next alignment pass without a gate"
+            )
         i += 1
 
     done_rc = overall_rc(steps_hist, fallback=last_rc)
@@ -2542,6 +2642,7 @@ def do_attach(cfg, dry_run, want_lanes=None):
     want_lanes: if set, only those CLI-requested lanes are candidates (session
     may already list other lanes from a prior merge).
     """
+    prepare_group_user_params(cfg, dry_run)
     run = int(cfg["run"])
     session_lanes = calib_lanes.split_steps_by_lane(cfg["steps"])
     if want_lanes is not None:
@@ -2599,6 +2700,7 @@ def do_attach(cfg, dry_run, want_lanes=None):
 #_____________________________________________________________________________
 def do_start(cfg, dry_run):
     # start always begins at index 0; clear any prior stop/hold/approval via overwrite.
+    prepare_group_user_params(cfg, dry_run)
     lane_steps = calib_lanes.split_steps_by_lane(cfg["steps"])
     if calib_lanes.active_lane():
         # Worker process for one lane.
@@ -2667,6 +2769,7 @@ def validate_residual_before_resume(run, lane_cfg, start_index, *, lane=None):
 #_____________________________________________________________________________
 def do_resume(cfg, dry_run, *, lane=None):
     """Resume stopped dispatch. lane= forces that lane worker state."""
+    prepare_group_user_params(cfg, dry_run)
     run = int(cfg["run"])
     lane = str(lane or "").strip() or calib_lanes.active_lane()
     if lane:

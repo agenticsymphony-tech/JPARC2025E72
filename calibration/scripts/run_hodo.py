@@ -401,6 +401,25 @@ def configure_group_input(args):
             runner.fail("--input-root requires one representative run, --group-name, and a non-htof mode")
         if not args.input_root.is_file():
             runner.fail(f"group input ROOT not found: {args.input_root}")
+        try:
+            group = hodo_group.group_for_name(args.group_name)
+        except (OSError, TypeError, ValueError) as error:
+            runner.fail(f"invalid Hodo group {args.group_name}: {error}")
+        if group is None:
+            runner.fail(f"Hodo group config not found for {args.group_name}")
+        if group["representative_run"] != args.runs[0]:
+            runner.fail(
+                f"group input requires representative run {group['representative_run']}, "
+                f"got {args.runs[0]}"
+            )
+        try:
+            created_params = hodo_group.prepare_group_user_params(group)
+        except (OSError, TypeError, ValueError) as error:
+            runner.fail(f"Hodo group UserParam preparation failed: {error}")
+        runner.info(
+            f"Hodo group {group['name']}: prepared {len(created_params)} missing "
+            f"run-specific UserParam file(s)"
+        )
         os.environ["E72_HODO_GROUP_INPUT_ROOT"] = str(args.input_root.resolve())
         os.environ["E72_HODO_GROUP_NAME"] = str(args.group_name)
 

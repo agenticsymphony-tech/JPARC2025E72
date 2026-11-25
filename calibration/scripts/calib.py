@@ -647,6 +647,15 @@ def do_list(path, *, cli_local=False, cli_dry=False, cli_force=False):
         }
         if len(member_modes) != 1:
             runner.fail("HODO_GROUP members must use the same local/force/auto/dry_run options")
+        if not cli_dry and not by_run[group["representative_run"]].get("dry_run"):
+            try:
+                created_params = hodo_group.prepare_group_user_params(group)
+            except (OSError, TypeError, ValueError) as error:
+                runner.fail(f"Hodo group UserParam preparation failed: {error}")
+            runner.info(
+                f"Hodo group {group['name']}: prepared {len(created_params)} missing "
+                f"run-specific UserParam file(s) before lane startup"
+            )
         for run in group["runs"]:
             opts = by_run[run]
             opts["hodo_group_config"] = str(Path(path).expanduser().resolve()) if run == group["representative_run"] else None
