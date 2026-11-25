@@ -68,7 +68,6 @@ def user_param_path(run):
 def user_param_template_path():
     """Template that create_runlist copies for new USER files."""
     candidates = [
-        config.PARAM_DIR / "USER" / "UserParam_e72_20251104",
         config.PARAM_DIR / "USER" / "example" / "UserParam_e72_example",
         config.PARAM_DIR / "USER" / "UserParam_e72_example",
     ]

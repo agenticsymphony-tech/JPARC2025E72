@@ -49,7 +49,9 @@ class CalibRunlistTests(unittest.TestCase):
         user_dir = self.root / "param/USER/e72"
         user_dir.mkdir(parents=True)
         tpl_dir = self.root / "param/USER"
-        self.tpl = tpl_dir / "UserParam_e72_20251104"
+        example_dir = tpl_dir / "example"
+        example_dir.mkdir()
+        self.tpl = example_dir / "UserParam_e72_example"
         self.tpl.write_text(
             "BHT_TDC 100 200\n"
             "BHT_TDC_Pi 100 150\n"
@@ -84,6 +86,23 @@ class CalibRunlistTests(unittest.TestCase):
             result.stdout.strip().splitlines(),
             ["Pi_hdprm", "K_t0", "0", "Pi_tdc", "K"],
         )
+
+    def test_current_example_wins_over_legacy_template(self):
+        legacy = self.root / "param/USER/UserParam_e72_20251104"
+        legacy.write_text(self.tpl.read_text().replace("BH2_TDC 10 20", "BH2_TDC 11 21"))
+        self.user.write_text(self.tpl.read_text())
+        result = self.py(
+            "from common.lib import calib_runlist as cr\n"
+            "print(cr.user_param_template_path().name)\n"
+            "ready, _, detail = cr.tdc_windows_ready(1)\n"
+            "print(ready)\n"
+            "print(detail)\n"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.strip().splitlines()
+        self.assertEqual(lines[0], "UserParam_e72_example")
+        self.assertEqual(lines[1], "False")
+        self.assertIn("match template", lines[2])
 
     def test_windows_match_template_not_ready(self):
         self.user.write_text(self.tpl.read_text())
