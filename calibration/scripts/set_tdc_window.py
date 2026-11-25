@@ -121,7 +121,11 @@ def on_key(event):
 
             # Use ParamFile for robust update
             pfile = ParamFile(target_file)
-            pfile.update(updated_params, key_len=1)
+            try:
+                pfile.update_existing(updated_params, key_len=1)
+            except ValueError as error:
+                print(colored(f"\nError: {error}", "red"))
+                sys.exit(1)
             pfile.write()
             
             print(f"==========\nUpdated {target_file.name}:")

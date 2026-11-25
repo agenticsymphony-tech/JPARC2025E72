@@ -14,6 +14,7 @@ Beam momentum comes from myanalysis beam_run_condition.yml and optional UserPara
 --write-table upserts myanalysis table only (not analyzer BeamRunCondition.cc).
 calib_particle is the calibration window and is never used as beam particle.
 """
+import math
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -265,9 +266,9 @@ def prompt_momentum(run):
         except ValueError:
             print("enter a positive number", file=sys.stderr)
             continue
-        if momentum > 0:
+        if math.isfinite(momentum) and momentum > 0:
             return momentum
-        print("momentum must be > 0", file=sys.stderr)
+        print("momentum must be finite and > 0", file=sys.stderr)
 
 
 #_____________________________________________________________________________
@@ -344,8 +345,8 @@ def build_session_doc(
     momentum_source = resolved["momentum_source"]
     if momentum is not None:
         momentum_out = float(momentum)
-        if not (momentum_out > 0):
-            runner.fail("--momentum must be > 0")
+        if not math.isfinite(momentum_out) or momentum_out <= 0:
+            runner.fail("--momentum must be finite and > 0")
         momentum_source = brc.SOURCE_USER_INPUT
 
     charge_out = resolved["charge"]

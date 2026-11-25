@@ -18,6 +18,7 @@ class DcgeoRunlistTests(unittest.TestCase):
         root = Path(temporary.name)
         paths = {name: root/name for name in ('PARAM_DIR','OUTPUT_DIR','SCRATCH_DIR','DECODE_DIR','DATA_DIR','ANALYZER_DIR')}
         paths["PARAM_DIR"] = paths["ANALYZER_DIR"] / "param"
+        paths["BACKUP_DIR"] = root / "backup"
         for directory in paths.values():
             directory.mkdir(parents=True, exist_ok=True)
         self.addCleanup(patch.stopall)
@@ -31,16 +32,47 @@ class DcgeoRunlistTests(unittest.TestCase):
         self.phc_template=paths['PARAM_DIR']/'HDPHC/example/HodoPHCParam_e72_example'
         self.phc_template.parent.mkdir(parents=True)
         self.phc_template.write_text('initial correction\n')
-        for mode in ('bcin','bcout'):
+        for mode in ('bcin','bcout','d5'):
             runlist = paths['ANALYZER_DIR']/f"runmanager/runlist/{create.MODES[mode]['tpl_yml']}"
             runlist.parent.mkdir(parents=True, exist_ok=True)
             runlist.write_text('DEFAULT: {}\nRUN:\n')
+        transfer_template = paths['PARAM_DIR']/'TM/example/D5TransferMatrix_example.param'
+        transfer_template.parent.mkdir(parents=True)
+        transfer_template.write_text('CentralMomentum: 0.735\n')
         self.target = paths['PARAM_DIR']/'DCGEO/e72/DCGeomParam_run00012_K'
 
     def setup_run(self, mode='bcin', stage='resi', ref=None):
         create.setup_calibration_run(12, create.MODES[mode], ['K_'+stage], ref, None)
         conf = create.config.PARAM_DIR/f'conf/e72/analyzer_run00012_{mode}_K.conf'
         return create.config.PARAM_DIR / Path(conf.read_text().split()[1]).relative_to('param')
+
+    def test_d5_runlist_resolves_momentum_per_run_when_not_explicit(self):
+        with patch.object(create.calib_runlist, "resolve_d5_mom", return_value=0.812) as resolve_mom:
+            create.setup_calibration_run(12, create.MODES['d5'], ['K'], None, None)
+        resolve_mom.assert_called_once_with(12, None)
+        matrix = create.config.PARAM_DIR/'TM/e72/D5TransferMatrix_run00012'
+        self.assertIn('CentralMomentum: 0.812', matrix.read_text())
+
+    def test_d5_momentum_change_is_backed_up_only_when_value_changes(self):
+        target = self.target.with_name('D5TransferMatrix_run00012')
+        target.parent.mkdir(parents=True)
+        target.write_text('CentralMomentum: 0.735\n')
+        create.set_central_momentum(target, 0.812)
+        backups = list((create.config.BACKUP_DIR/'param_history').rglob('*'))
+        backup_files = [path for path in backups if path.is_file()]
+        self.assertEqual(len(backup_files), 1)
+        self.assertEqual(backup_files[0].read_text(), 'CentralMomentum: 0.735\n')
+        create.set_central_momentum(target, 0.812)
+        backups = [path for path in (create.config.BACKUP_DIR/'param_history').rglob('*') if path.is_file()]
+        self.assertEqual(len(backups), 1)
+
+    def test_nonfinite_d5_momentum_is_rejected_without_changing_file(self):
+        target = self.target.with_name('D5TransferMatrix_run00012')
+        target.parent.mkdir(parents=True)
+        target.write_text('CentralMomentum: 0.735\n')
+        with self.assertRaises(SystemExit):
+            create.set_central_momentum(target, float('inf'))
+        self.assertEqual(target.read_text(), 'CentralMomentum: 0.735\n')
 
     def test_missing_run_geometry_is_seeded_before_decode(self):
         source = self.setup_run()

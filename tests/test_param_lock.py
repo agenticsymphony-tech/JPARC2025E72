@@ -25,6 +25,19 @@ class ParamLockTests(unittest.TestCase):
         self.path = Path(self.tmp.name) / "DCTdcParam_run00001_K"
         self.path.write_text("1\t0\n2\t0\n")
 
+    def test_strict_update_rejects_missing_or_duplicate_keys(self):
+        original = self.path.read_text()
+        parameter_file = self.param.ParamFile(self.path)
+        with self.assertRaisesRegex(ValueError, "missing keys"):
+            parameter_file.update_existing({"3": ["30"]}, key_len=1, start_col=1)
+        self.assertEqual(self.path.read_text(), original)
+
+        self.path.write_text("1\t0\n1\t1\n")
+        parameter_file = self.param.ParamFile(self.path)
+        with self.assertRaisesRegex(ValueError, "duplicate keys"):
+            parameter_file.update_existing({"1": ["10"]}, key_len=1, start_col=1)
+        self.assertEqual(self.path.read_text(), "1\t0\n1\t1\n")
+
     def test_unlocked_lost_update_sequence(self):
         """Issue #47 reproduction: A then B write from the same stale load."""
         pf_a = self.param.ParamFile(self.path)

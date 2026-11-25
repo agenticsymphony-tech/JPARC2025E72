@@ -131,6 +131,35 @@ class CalibRunlistTests(unittest.TestCase):
         self.assertEqual(lines[0], "True")
         self.assertIn("differ", lines[1])
 
+    def test_invalid_tdc_ranges_are_not_ready(self):
+        for invalid_range in ("nan inf", "20 10"):
+            with self.subTest(invalid_range=invalid_range):
+                text = self.tpl.read_text().replace(
+                    "BH2_TDC 10 20", f"BH2_TDC {invalid_range}",
+                )
+                self.user.write_text(text)
+                result = self.py(
+                    "from common.lib import calib_runlist as cr\n"
+                    "ready, _, detail = cr.tdc_windows_ready(1)\n"
+                    "print(ready)\n"
+                    "print(detail)\n"
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                lines = result.stdout.strip().splitlines()
+                self.assertEqual(lines[0], "False")
+                self.assertIn("BH2_TDC", lines[1])
+
+    def test_nonfinite_d5_momentum_is_rejected(self):
+        result = self.py(
+            "from common.lib import calib_runlist as cr\n"
+            "try:\n"
+            "    cr.resolve_d5_mom(1, float('inf'))\n"
+            "except SystemExit as error:\n"
+            "    print(error)\n"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("finite and > 0", result.stdout)
+
     def test_missing_userparam_not_ready(self):
         result = self.py(
             "from common.lib import calib_runlist as cr\n"

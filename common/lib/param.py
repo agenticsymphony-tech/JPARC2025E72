@@ -132,6 +132,23 @@ class ParamFile:
                     updated_count += 1
         return updated_count
 
+    def update_existing(self, new_data, key_len=1, start_col=None):
+        """Update only when every requested key exists exactly once."""
+        missing, duplicates = self.key_issues(new_data, key_len=key_len)
+        if missing or duplicates:
+            details = []
+            if missing:
+                details.append(f"missing keys: {missing}")
+            if duplicates:
+                details.append(f"duplicate keys: {duplicates}")
+            raise ValueError("parameter update rejected (" + "; ".join(details) + ")")
+        updated_count = self.update(new_data, key_len=key_len, start_col=start_col)
+        if updated_count != len(new_data):
+            raise ValueError(
+                f"parameter update count mismatch: {updated_count} != {len(new_data)}"
+            )
+        return updated_count
+
     def serialized_text(self):
         """Same byte layout as write(), without touching the file (for content hashing)."""
         lines = []

@@ -5,6 +5,7 @@ Shares Mode-table + multi-run + scratch-batch philosophy with dst_create_runlist
 """
 
 import argparse
+import math
 import os
 import re
 import shutil
@@ -15,7 +16,8 @@ from pathlib import Path
 project_root = Path(__file__).resolve().parent.parent.parent
 sys.path.append(str(project_root))
 
-from common.lib import config, hodo_group
+from common.lib import calib_runlist, config, hodo_group
+from common.lib.param import backup_file
 
 SCRATCH_RUNLIST_DIR = "scratch"
 BEAM_GEANT4_DIR = Path("/group/had/sks/Users/sryuta/BeamE72Geant4")
@@ -147,7 +149,12 @@ def colored(text, color):
 
 
 def set_central_momentum(path, mom):
-    lines = path.read_text().splitlines(keepends=True)
+    mom = float(mom)
+    if not math.isfinite(mom) or mom <= 0:
+        print(colored(f"Error: CentralMomentum must be finite and > 0, got {mom}", "red"))
+        sys.exit(1)
+    original = path.read_text()
+    lines = original.splitlines(keepends=True)
     found = False
     out = []
     for line in lines:
@@ -162,7 +169,10 @@ def set_central_momentum(path, mom):
     if not found:
         print(colored(f"Error: CentralMomentum: not found in {path}", "red"))
         sys.exit(1)
-    path.write_text("".join(out))
+    updated = "".join(out)
+    if updated != original:
+        backup_file(path)
+        path.write_text(updated)
 
 
 def check_cobo_consistency():
@@ -645,6 +655,8 @@ def setup_calibration_run(run_num: int, mode: dict, suffixes: list, ref, mom):
     mode_label = mode["mode_label"]
     prefix = mode["root_prefix"]
     is_d5g4 = mode_key == "d5g4"
+    if mode.get("needs_mom"):
+        mom = calib_runlist.resolve_d5_mom(run_num, mom)
 
     (config.OUTPUT_DIR / "root" / f"run{run_num:05d}").mkdir(parents=True, exist_ok=True)
     (config.SCRATCH_DIR / f"run{run_num:05d}").mkdir(parents=True, exist_ok=True)
@@ -954,6 +966,9 @@ def main():
 
     if args.mom is not None and not mode["needs_mom"]:
         print(colored("Error: --mom is only valid with --d5 or --d5g4", "red"))
+        sys.exit(1)
+    if args.mom is not None and (not math.isfinite(args.mom) or args.mom <= 0):
+        print(colored("Error: --mom must be finite and > 0", "red"))
         sys.exit(1)
 
     if args.migrate and mode["yml_prefix"] != "tpchit":

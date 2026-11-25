@@ -67,6 +67,50 @@ class BeamSessionTests(unittest.TestCase):
         self.assertEqual(lines[0], "pion 1.0 run_table")
         self.assertEqual(lines[1], "None none")
 
+    def test_nonfinite_momentum_in_table_is_rejected(self):
+        self.table.write_text(
+            "ranges:\n"
+            "  - {first: 100, last: 110, particle: pion, momentum_gev_c: .inf, charge: -1}\n"
+        )
+        result = self.py(
+            "from common.lib import beam_run_condition as brc\n"
+            "brc.resolve(105)\n"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("bad momentum", result.stderr + result.stdout)
+
+    def test_nonfinite_beam_momentum_in_userparam_is_rejected(self):
+        path = self.root / "param/USER/e72/UserParam_run00105"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("BeamMom inf\n")
+        result = self.py(
+            "from common.lib import beam_run_condition as brc\n"
+            "brc.resolve(105)\n"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("bad BeamMom", result.stderr + result.stdout)
+
+    def test_nonfinite_momentum_cannot_be_written_to_run_table(self):
+        result = self.py(
+            "from common.lib import beam_run_condition as brc\n"
+            "try:\n"
+            "    brc.upsert_run(9999, 'pion', float('inf'), -1, "
+            "table_path=" + repr(str(self.table)) + ")\n"
+            "except ValueError as error:\n"
+            "    print(error)\n"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("bad momentum", result.stdout)
+        self.assertNotIn("9999", self.table.read_text())
+
+    def test_nonfinite_explicit_session_momentum_is_rejected(self):
+        result = self.session_cmd(
+            "init", "105", "--calib-particle", "pion", "--target", "hodo",
+            "--momentum", "inf",
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("finite and > 0", result.stderr + result.stdout)
+
     def test_user_param_overrides_momentum(self):
         path = self.root / "param/USER/e72/UserParam_run00105"
         path.parent.mkdir(parents=True)

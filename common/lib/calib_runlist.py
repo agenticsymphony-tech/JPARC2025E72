@@ -1,4 +1,5 @@
 """Helpers to call create_runlist and check Hodo TDC windows for calib chains."""
+import math
 from pathlib import Path
 
 from . import beam_run_condition as brc
@@ -43,14 +44,14 @@ def resolve_d5_mom(run, explicit=None):
     """Momentum for create_runlist --d5. Prefer explicit, else beam_run_condition."""
     if explicit is not None:
         mom = float(explicit)
-        if not (mom > 0):
-            runner.fail("--mom must be > 0")
+        if not math.isfinite(mom) or mom <= 0:
+            runner.fail("--mom must be finite and > 0")
         return mom
     hit = brc.resolve(run)
     mom = hit.get("momentum_gev_c")
-    if mom is None or not (float(mom) > 0):
+    if mom is None or not math.isfinite(float(mom)) or float(mom) <= 0:
         runner.fail(
-            f"run{run:05d}: D5 create_runlist needs momentum "
+            f"run{run:05d}: D5 create_runlist needs finite momentum > 0 "
             f"(table/UserParam or pass --mom)"
         )
     return float(mom)
@@ -92,13 +93,13 @@ def parse_tdc_windows(path):
             continue
         key = parts[0]
         if not key.endswith("_TDC") and "_TDC_" not in key:
-            # BHT_TDC_Pi / BHT_TDC_K included via _TDC_
-            if not (key.startswith("BHT_TDC") or key.endswith("TDC")):
-                continue
+            continue
         try:
             lo = float(parts[1])
             hi = float(parts[2])
         except ValueError:
+            continue
+        if not math.isfinite(lo) or not math.isfinite(hi) or lo >= hi:
             continue
         out[key] = (lo, hi)
     return out

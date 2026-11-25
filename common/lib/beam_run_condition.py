@@ -6,6 +6,7 @@ BeamCharge. Does not write analyzer tables or UserParam.
 """
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import yaml
@@ -52,6 +53,8 @@ def load_table(path=None):
         if first > last:
             raise ValueError(f"ranges[{i}] first>last")
         mom = float(row["momentum_gev_c"])
+        if not math.isfinite(mom) or mom <= 0:
+            raise ValueError(f"ranges[{i}] bad momentum {mom}")
         charge = int(row["charge"])
         if charge not in (-1, 1):
             raise ValueError(f"ranges[{i}] bad charge {charge}")
@@ -120,7 +123,7 @@ def peek_user_param(run):
             found["particle"] = PARTICLE_FROM_CODE[code]
         if "BeamMom" in raw:
             mom = float(raw["BeamMom"])
-            if not (mom > 0):
+            if not math.isfinite(mom) or mom <= 0:
                 raise ValueError(f"{path}: bad BeamMom {raw['BeamMom']!r}")
             found["momentum_gev_c"] = mom
         if "BeamCharge" in raw:
@@ -193,7 +196,7 @@ def upsert_run(run, particle, momentum_gev_c, charge, table_path=None):
     if particle not in PARTICLES:
         raise ValueError(f"bad particle {particle!r}")
     momentum_gev_c = float(momentum_gev_c)
-    if not (momentum_gev_c > 0):
+    if not math.isfinite(momentum_gev_c) or momentum_gev_c <= 0:
         raise ValueError(f"bad momentum {momentum_gev_c}")
     charge = int(charge)
     if charge not in (-1, 1):
