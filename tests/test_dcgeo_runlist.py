@@ -5,6 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import yaml
+
 REPO = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('dcgeo_create_runlist', REPO/'calibration/scripts/create_runlist.py')
 create = importlib.util.module_from_spec(spec)
@@ -41,6 +43,30 @@ class DcgeoRunlistTests(unittest.TestCase):
         create.setup_calibration_run(12, create.MODES[mode], ['K_'+stage], ref, None)
         conf = create.config.PARAM_DIR/f'conf/e72/analyzer_run00012_{mode}_K.conf'
         return create.config.PARAM_DIR / Path(conf.read_text().split()[1]).relative_to('param')
+
+    def test_generated_conf_and_runlist_are_complete(self):
+        self.setup_run()
+        conf = create.config.PARAM_DIR / "conf/e72/analyzer_run00012_bcin_K.conf"
+        runlist = create.config.ANALYZER_DIR / "runmanager/runlist/e72/bcin_run00012.yml"
+
+        conf_values = {
+            fields[0]: fields[1]
+            for line in conf.read_text(encoding="utf-8").splitlines()
+            if (fields := line.split()) and len(fields) > 1
+        }
+        self.assertEqual(
+            conf_values["DCGEO:"],
+            "param/DCGEO/e72/DCGeomParam_run00012_K",
+        )
+        document = yaml.safe_load(runlist.read_text(encoding="utf-8"))
+        entry_name, entry = next(iter(document["RUN"].items()))
+        self.assertEqual(entry_name, "run00012_K_resi_bcin")
+        self.assertEqual(entry["conf"], "param/conf/e72/analyzer_run00012_bcin_K.conf")
+        self.assertEqual(
+            entry["root"],
+            str(create.config.DECODE_DIR / "run00012" / "run00012_BcIn_resi_K.root"),
+        )
+        self.assertEqual(entry["unit"], 25000)
 
     def test_missing_run_geometry_is_seeded_before_decode(self):
         source = self.setup_run()

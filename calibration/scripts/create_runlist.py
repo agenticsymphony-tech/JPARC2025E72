@@ -15,7 +15,7 @@ from pathlib import Path
 project_root = Path(__file__).resolve().parent.parent.parent
 sys.path.append(str(project_root))
 
-from common.lib import config, hodo_group
+from common.lib import calib_yaml_io, config, hodo_group
 
 SCRATCH_RUNLIST_DIR = "scratch"
 BEAM_GEANT4_DIR = Path("/group/had/sks/Users/sryuta/BeamE72Geant4")
@@ -162,7 +162,7 @@ def set_central_momentum(path, mom):
     if not found:
         print(colored(f"Error: CentralMomentum: not found in {path}", "red"))
         sys.exit(1)
-    path.write_text("".join(out))
+    calib_yaml_io.write_text_atomic(path, "".join(out))
 
 
 def check_cobo_consistency():
@@ -500,7 +500,7 @@ def ensure_tpchit_conf(run_num: int) -> str:
         else:
             out_lines.append(line)
 
-    target.write_text("".join(out_lines))
+    calib_yaml_io.write_text_atomic(target, "".join(out_lines))
     return rel
 
 
@@ -519,21 +519,22 @@ def write_runlist(path: Path, mode: dict, runs_info: list):
     with open(tpl_path) as f_tpl:
         tpl_lines = f_tpl.readlines()
 
-    with open(path, "w") as f_out:
-        for line in tpl_lines:
-            if line.strip() == "RUN:":
-                break
-            f_out.write(line)
-        f_out.write("RUN:\n")
-        for run_info in runs_info:
-            f_out.write(f"  {run_info['label']}\n")
-            f_out.write(f"    bin: {run_info['bin']}\n")
-            f_out.write(f"    conf: {run_info['conf']}\n")
-            f_out.write(f"    data: {run_info['data']}\n")
-            f_out.write(f"    root: {run_info['root']}\n")
-            f_out.write(f"    unit: {run_info['unit']}\n")
-            if mode.get("with_option"):
-                f_out.write(f"    option: {run_info.get('option', '')}\n")
+    out_lines = []
+    for line in tpl_lines:
+        if line.strip() == "RUN:":
+            break
+        out_lines.append(line)
+    out_lines.append("RUN:\n")
+    for run_info in runs_info:
+        out_lines.append(f"  {run_info['label']}\n")
+        out_lines.append(f"    bin: {run_info['bin']}\n")
+        out_lines.append(f"    conf: {run_info['conf']}\n")
+        out_lines.append(f"    data: {run_info['data']}\n")
+        out_lines.append(f"    root: {run_info['root']}\n")
+        out_lines.append(f"    unit: {run_info['unit']}\n")
+        if mode.get("with_option"):
+            out_lines.append(f"    option: {run_info.get('option', '')}\n")
+    calib_yaml_io.write_text_atomic(path, "".join(out_lines))
 
 
 def setup_tpchit_run(run_num: int):
@@ -781,9 +782,11 @@ def setup_calibration_run(run_num: int, mode: dict, suffixes: list, ref, mom):
         if mode_label == "d5" and not has_d5mtx:
             buf.append(["D5MTX:", resolve_param_rel_path("D5MTX:", param_suffix_head)])
 
-        with open(conf_target_file, mode="w") as f:
-            for l in buf:
-                f.write(("\t".join(str(item) for item in l) if l else "") + "\n")
+        conf_text = "".join(
+            ("\t".join(str(item) for item in line) if line else "") + "\n"
+            for line in buf
+        )
+        calib_yaml_io.write_text_atomic(conf_target_file, conf_text)
 
         if is_d5g4:
             root_name = f"run{run_num:05d}_D5G4.root"

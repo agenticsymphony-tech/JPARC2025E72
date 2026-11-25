@@ -33,6 +33,25 @@ class CalibrationYamlIoTests(unittest.TestCase):
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o640)
         self.assertEqual(list(self.path.parent.glob(".calib_session.yml.*")), [])
 
+    def test_atomic_text_write_replaces_complete_content_and_preserves_mode(self):
+        self.path.write_text("old content\n", encoding="utf-8")
+        self.path.chmod(0o640)
+
+        calib_yaml_io.write_text_atomic(self.path, "complete new content\n")
+
+        self.assertEqual(self.path.read_text(encoding="utf-8"), "complete new content\n")
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(list(self.path.parent.glob(".calib_session.yml.*")), [])
+
+    def test_failed_atomic_text_publication_keeps_previous_file(self):
+        self.path.write_text("old content\n", encoding="utf-8")
+        with mock.patch.object(calib_yaml_io.os, "replace", side_effect=OSError("publish failed")):
+            with self.assertRaises(OSError):
+                calib_yaml_io.write_text_atomic(self.path, "new content\n")
+
+        self.assertEqual(self.path.read_text(encoding="utf-8"), "old content\n")
+        self.assertEqual(list(self.path.parent.glob(".calib_session.yml.*")), [])
+
     def test_failed_serialization_keeps_previous_file(self):
         self.path.write_text("run: 1\n", encoding="utf-8")
         with mock.patch.object(calib_yaml_io.yaml, "safe_dump", side_effect=ValueError("bad")):

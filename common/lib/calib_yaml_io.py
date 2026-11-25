@@ -8,8 +8,8 @@ import yaml
 
 
 #_____________________________________________________________________________
-def write_yaml_atomic(path, document):
-    """Write YAML beside its destination and publish it with one rename."""
+def write_text_atomic(path, text):
+    """Write complete UTF-8 text beside its destination and publish it by rename."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -24,10 +24,7 @@ def write_yaml_atomic(path, document):
             prefix=f".{path.name}.", delete=False,
         ) as stream:
             staged = Path(stream.name)
-            yaml.safe_dump(
-                document, stream, sort_keys=False, default_flow_style=False,
-                allow_unicode=True,
-            )
+            stream.write(str(text))
             stream.flush()
             os.fsync(stream.fileno())
         if existing_mode is not None:
@@ -37,6 +34,15 @@ def write_yaml_atomic(path, document):
         if staged is not None and staged.exists():
             staged.unlink()
     return path
+
+
+#_____________________________________________________________________________
+def write_yaml_atomic(path, document):
+    """Write YAML beside its destination and publish it with one rename."""
+    text = yaml.safe_dump(
+        document, sort_keys=False, default_flow_style=False, allow_unicode=True,
+    )
+    return write_text_atomic(path, text)
 
 
 #_____________________________________________________________________________
