@@ -160,20 +160,39 @@ class HodoQaPdfTests(unittest.TestCase):
             _make_pdf(img / "run00005_T1_PHC_K.pdf", 1)
             shared = img / "run00005_PHC_Shared_K.pdf"
             cover = img / "run00005_hodo_selection_hdphc_K.pdf"
+            btof = img / "run00005_hodo_btof0.pdf"
             _make_pdf(shared, 4)
             _make_pdf(cover, 1)
+            _make_pdf(btof, 1)
             session = {
                 "before": {},
                 "meta": {"extra_qa_paths": [str(shared), str(cover)]},
             }
 
-            ok, message, out = hodo_qa_pdf.merge(
-                5, "hdphc", kaon=True, session=session,
-            )
+            from common.lib import hodo_btof_qa
+            with mock.patch.object(
+                hodo_btof_qa, "ensure_btof0_pdf",
+                return_value=(True, "reuse run00005_hodo_btof0.pdf", btof),
+            ):
+                dry_ok, listing, _ = hodo_qa_pdf.merge(
+                    5, "hdphc", kaon=True, dry_run=True, session=session,
+                )
+                ok, message, out = hodo_qa_pdf.merge(
+                    5, "hdphc", kaon=True, session=session,
+                )
 
+        self.assertTrue(dry_ok, listing)
+        self.assertLess(
+            listing.index("run00005_hodo_btof0.pdf"),
+            listing.index("run00005_hodo_selection_hdphc_K.pdf"),
+        )
+        self.assertLess(
+            listing.index("run00005_hodo_selection_hdphc_K.pdf"),
+            listing.index("run00005_BHT_PHC_K.pdf"),
+        )
+        self.assertNotIn("run00005_PHC_Shared_K.pdf", listing)
         self.assertTrue(ok, message)
-        self.assertEqual(hodo_qa_pdf.pdf_page_count(out), 7)
-        self.assertNotIn("PHC_Shared", message)
+        self.assertEqual(hodo_qa_pdf.pdf_page_count(out), 8)
         self.assertEqual(out.name, "run00005_hodo_hdphc_K.pdf")
 
     def test_hdphc_btof0_uses_group_input_root(self):

@@ -63,7 +63,7 @@ def _notify_phc_ask_after_pdf(run, manifest=None):
 def after_qa_merge(run, mode, args, rc, session=None, root_path=None):
     """Merge detector QA PDFs; incomplete book raises the run to EXIT_CHECK.
 
-    hdphc always merges/posts the full book (CBtof0 + det PHC), including under
+    hdphc prepends the BTOF histogram to detector PHC QA, including under
     --skip-qa. Other modes still skip merge when --skip-qa is set. When a PHC
     range ask is pending, post Custom/Go after the PDF.
     """
