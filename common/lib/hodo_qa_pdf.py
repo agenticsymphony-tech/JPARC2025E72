@@ -89,7 +89,6 @@ def merge(run, mode, kaon=False, ftof=False, dry_run=False, session=None, root_p
 
     When session is set (auto path from run_hodo), require sources to differ from
     the begin() snapshot before uniting. Manual CLI leaves session=None.
-    hdphc books prepend CBtof0 (btof0) when available.
     """
     if mode not in MERGE_MODES:
         return False, f"unsupported mode {mode!r}", None
@@ -98,7 +97,6 @@ def merge(run, mode, kaon=False, ftof=False, dry_run=False, session=None, root_p
 
     sources = source_paths(run, mode, kaon, ftof)
     out = img_dir(run) / output_name(run, mode, kaon, ftof)
-    btof_note = ""
 
     partial_omissions = []
     if session is not None:
@@ -117,6 +115,11 @@ def merge(run, mode, kaon=False, ftof=False, dry_run=False, session=None, root_p
         extra_sources = [
             Path(p) for p in (session.get("meta") or {}).get("extra_qa_paths", [])
         ]
+        if mode == "hdphc":
+            extra_sources = [
+                path for path in extra_sources
+                if not re.search(r"_PHC_Shared_[^/]+\.pdf$", path.name)
+            ]
         if partial_omissions:
             if not fresh_sources:
                 return False, (
@@ -138,11 +141,6 @@ def merge(run, mode, kaon=False, ftof=False, dry_run=False, session=None, root_p
         if missing:
             names = ", ".join(p.name for p in missing)
             return False, f"missing PDF(s): {names}", out
-    if mode == "hdphc":
-        sources, btof_note = prepend_btof0_source(
-            run, sources, kaon=kaon, force=True, root_path=root_path,
-        )
-
     page_counts = []
     for path in sources:
         try:
@@ -198,6 +196,4 @@ def merge(run, mode, kaon=False, ftof=False, dry_run=False, session=None, root_p
     msg = f"wrote {out} ({listing}={out_pages} pages)"
     if partial_omissions:
         msg += f"; partial QA omitted {', '.join(partial_omissions)}"
-    if btof_note:
-        msg = f"{msg}; {btof_note}"
     return True, msg, out

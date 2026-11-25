@@ -146,6 +146,36 @@ class HodoQaPdfTests(unittest.TestCase):
         self.assertEqual(out, target)
         self.assertEqual(target.read_text(), "previous output")
 
+    def test_hdphc_merge_keeps_original_detector_histograms(self):
+        from common.lib import hodo_qa_pdf
+
+        with mock.patch.object(hodo_qa_pdf.config, "OUTPUT_DIR", self.out), \
+             mock.patch.object(
+                 hodo_qa_pdf.config, "hodo_detectors",
+                 return_value=["BHT", "BH2", "T1"],
+             ):
+            img = self.out / "img/run00005"
+            _make_pdf(img / "run00005_BHT_PHC_K.pdf", 2)
+            _make_pdf(img / "run00005_BH2_PHC_K.pdf", 3)
+            _make_pdf(img / "run00005_T1_PHC_K.pdf", 1)
+            shared = img / "run00005_PHC_Shared_K.pdf"
+            cover = img / "run00005_hodo_selection_hdphc_K.pdf"
+            _make_pdf(shared, 4)
+            _make_pdf(cover, 1)
+            session = {
+                "before": {},
+                "meta": {"extra_qa_paths": [str(shared), str(cover)]},
+            }
+
+            ok, message, out = hodo_qa_pdf.merge(
+                5, "hdphc", kaon=True, session=session,
+            )
+
+        self.assertTrue(ok, message)
+        self.assertEqual(hodo_qa_pdf.pdf_page_count(out), 7)
+        self.assertNotIn("PHC_Shared", message)
+        self.assertEqual(out.name, "run00005_hodo_hdphc_K.pdf")
+
     def test_hdphc_btof0_uses_group_input_root(self):
         result = self.py(
             "import sys, types\n"
