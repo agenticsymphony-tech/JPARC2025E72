@@ -798,6 +798,7 @@ def apply_decide(run, action, note="", hold_id=None, user_id=None):
             step=hold.get("step"), index=hold.get("index"),
             rc=hold.get("rc"), status="stopped", hold_source=hold.get("source"),
         )
+        sync_run_ledger(run, st, lane=hold.get("lane"))
         return st
 
 
@@ -1058,6 +1059,85 @@ def hold_summary(st):
 
 
 #_____________________________________________________________________________
+def sync_run_ledger(run, payload=None, *, lane=None):
+    """Publish stable calibration transitions to the user's run ledger."""
+    ledger_script = SCRIPT_DIR / "sync_run_ledger.py"
+    target_runs = {int(run)}
+    payload = payload if isinstance(payload, dict) else {}
+    inferred_lane = None
+    if payload.get("step") and isinstance(payload.get("opts"), dict):
+        inferred_lane = calib_lanes.lane_of_step(
+            {payload["step"]: payload["opts"]},
+        )
+    active_lane = lane or inferred_lane or calib_lanes.active_lane()
+    if active_lane == calib_lanes.LANE_HODO:
+        group_config = None
+        opts = payload.get("opts")
+        if isinstance(opts, dict):
+            group_config = opts.get("group_config")
+        if not group_config:
+            plan = payload.get("plan")
+            plan_steps = plan.get("steps") if isinstance(plan, dict) else []
+            for row in plan_steps if isinstance(plan_steps, list) else []:
+                if not isinstance(row, dict):
+                    continue
+                row_opts = row.get("opts")
+                if isinstance(row_opts, dict):
+                    group_config = row_opts.get("group_config")
+                else:
+                    for step_opts in row.values():
+                        if isinstance(step_opts, dict) and step_opts.get("group_config"):
+                            group_config = step_opts["group_config"]
+                            break
+                if group_config:
+                    break
+        try:
+            group = None
+            if group_config:
+                group_path = Path(group_config)
+                if not group_path.is_absolute():
+                    group_path = SCRIPT_DIR.parents[1] / group_path
+                group = hodo_group.load_group(group_path)
+            else:
+                group = hodo_group.group_for_representative_run(int(run))
+            if group:
+                target_runs.update(int(member) for member in group["runs"])
+        except (OSError, TypeError, ValueError, KeyError) as error:
+            runner.warn(
+                f"run{int(run):05d}: cannot expand Hodo group for run-ledger sync: {error}"
+            )
+            return False
+
+    command = [
+        sys.executable, str(ledger_script), "--write", "--runs",
+        ",".join(str(member) for member in sorted(target_runs)),
+    ]
+    try:
+        result = subprocess.run(
+            command, cwd=str(SCRIPT_DIR.parents[1]),
+            capture_output=True, text=True, timeout=90,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        runner.warn(
+            f"run{int(run):05d}: run-ledger sync failed; calibration state is unchanged: "
+            f"{type(error).__name__}"
+        )
+        return False
+    if result.returncode != 0:
+        detail = ((result.stdout or "") + (result.stderr or "")).strip()
+        runner.warn(
+            f"run{int(run):05d}: run-ledger sync exited {result.returncode}; "
+            f"calibration state is unchanged: {detail[-600:]}"
+        )
+        return False
+    runner.info(
+        f"run{int(run):05d}: run ledger synchronized for "
+        + ",".join(f"{member:05d}" for member in sorted(target_runs))
+    )
+    return True
+
+
+#_____________________________________________________________________________
 def sync_hodo_group_status(run, payload, status, exit_code=None):
     """Keep a grouped Hodo ledger aligned with its dispatch lane state."""
     step = str((payload or {}).get("step") or "")
@@ -1143,6 +1223,7 @@ def enter_held(run, payload, hold, event_type, cfg_steps=None):
     sync_hodo_group_status(
         run, payload, "held", exit_code=payload.get("rc"),
     )
+    sync_run_ledger(run, payload)
     return payload
 
 
@@ -1161,6 +1242,7 @@ def mark_awaiting_final(run, payload, *, automatic=False):
         )
         calib_auto.note(run, "process_complete", lane=calib_lanes.active_lane())
         calib_approval.append_approval_journal(run, {"event": "auto_complete", "via": "auto"})
+        sync_run_ledger(run, payload)
         runner.info(f"run{run:05d}: automatic processing complete; no approval required")
         return None
     payload["status"] = calib_approval.STATUS_AWAITING
@@ -1178,6 +1260,7 @@ def mark_awaiting_final(run, payload, *, automatic=False):
         "event": "awaiting",
         "subject_sha": sha,
     })
+    sync_run_ledger(run, st)
     ok, msg = calib_approval.notify_awaiting_slack(run, sha, st)
     if not ok:
         runner.warn(f"awaiting Slack note failed: {msg}")
@@ -1274,6 +1357,7 @@ def do_stop(cfg, *, lane=None):
                         cfg["run"], st, st.get("status"),
                         exit_code=st.get("rc"),
                     )
+                sync_run_ledger(cfg["run"], st, lane=lane)
                 runner.warn(
                     f"run{cfg['run']:05d}: lane [{lane}] is {st.get('status')!r}; "
                     "no stop request was needed"
@@ -1299,6 +1383,8 @@ def do_stop(cfg, *, lane=None):
                 os.environ.pop(calib_lanes.LANE_ENV, None)
             else:
                 os.environ[calib_lanes.LANE_ENV] = previous_lane
+        if stopped_held:
+            sync_run_ledger(cfg["run"], st, lane=lane)
         runner.info(
             f"run{cfg['run']:05d}: "
             + (f"held lane [{lane}] marked stopped"
@@ -1613,6 +1699,7 @@ def do_approve(cfg, note, via, user_id, expected_subject_sha=None):
         "lane": state_lane or None,
     })
     run_complete = sync_coordinator_completion(cfg["run"])
+    sync_run_ledger(cfg["run"], st, lane=state_lane)
     where = f" lane={state_lane}" if state_lane else ""
     runner.info(
         f"run{cfg['run']:05d}: approved{where} "
@@ -1670,7 +1757,11 @@ def do_revoke(cfg, reason, expected_subject_sha=None):
         "reason": reason,
         "lane": state_lane or None,
     })
+    sync_hodo_group_status(
+        cfg["run"], st, "awaiting_final_approval", exit_code=st.get("rc"),
+    )
     sync_coordinator_completion(cfg["run"])
+    sync_run_ledger(cfg["run"], st, lane=state_lane)
     runner.info(f"run{cfg['run']:05d}: approval revoked ({reason})")
     sys.exit(runner.EXIT_OK)
 
@@ -1835,6 +1926,8 @@ def do_rewind(
         else:
             os.environ[calib_lanes.LANE_ENV] = previous_lane
 
+    sync_hodo_group_status(run, state, "stopped", exit_code=state.get("rc"))
+    sync_run_ledger(run, state, lane=lane)
     try:
         from common.lib import calib_slack_status
         ok, message = calib_slack_status.refresh_stale_action_messages(run)
@@ -1997,6 +2090,10 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
                     hold_reason=detail,
                 )
                 write_state(run, stopped)
+                sync_hodo_group_status(
+                    run, stopped, "stopped", exit_code=runner.EXIT_FAIL,
+                )
+                sync_run_ledger(run, stopped)
                 append_progress(
                     run, "step_stop", step=name, index=i, rc=runner.EXIT_FAIL,
                     status="stopped", stage=detail,
@@ -2014,14 +2111,15 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
         cmd = step_cmd(command_name, command_opts, cfg, dry_run)
         runner.step(f"calib_dispatch {i + 1}/{n_steps}: {name}")
         if not dry_run:
-            write_state(
-                cfg["run"],
-                make_payload(
-                    cfg["run"], i, name, opts, None, False, list(steps_hist), "running",
-                    session=session, plan=plan, unverified=unverified,
-                    phc_extra_review_round=phc_extra_review_round,
-                ),
+            running_payload = make_payload(
+                cfg["run"], i, name, opts, None, False, list(steps_hist), "running",
+                session=session, plan=plan, unverified=unverified,
+                phc_extra_review_round=phc_extra_review_round,
             )
+            write_state(cfg["run"], running_payload)
+            if i == start_index:
+                sync_hodo_group_status(cfg["run"], running_payload, "running")
+                sync_run_ledger(cfg["run"], running_payload)
         if dry_run:
             print(f"[dry-run] {cmd}")
             rc = runner.EXIT_OK
@@ -2075,6 +2173,10 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
             )
             if rc != runner.EXIT_CHECK:
                 write_state(cfg["run"], base)
+                sync_hodo_group_status(
+                    cfg["run"], base, "stopped", exit_code=rc,
+                )
+                sync_run_ledger(cfg["run"], base)
                 append_progress(
                     cfg["run"], "step_stop",
                     step=name, index=i, rc=rc, status="stopped",
@@ -2184,6 +2286,7 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
             sync_hodo_group_status(
                 cfg["run"], stopped_payload, "stopped", exit_code=rc,
             )
+            sync_run_ledger(cfg["run"], stopped_payload)
             append_progress(
                 cfg["run"], "stop_requested",
                 step=name, index=i, rc=rc, status="stopped",
