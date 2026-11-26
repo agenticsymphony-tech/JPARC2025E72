@@ -20,8 +20,8 @@ from .calib_state_io import write_json
 
 MACHINE_HEADERS = ['run_key', 'run番号', '元情報', '日付', '開始', '終了', '所要時間', 'タイトル',
                    '粒子', '運動量(原文)', '元シートメモ', '較正状態', 'Hodo', 'BcIn', 'BcOut', 'D5',
-                   '解析状態', '承認照合', '対象版', '前回成功', 'ローカル最終確認', '元情報最終成功', '出典', '要確認', '用途', '分類根拠', 'ローカル最終試行', '工程別最終確認', 'Hodoグループ']
-OPTIONAL_HEADERS = ['用途', '分類根拠', 'ローカル最終試行', '工程別最終確認', 'Hodoグループ']
+                   '解析状態', '承認照合', '対象版', '前回成功', 'ローカル最終確認', '元情報最終成功', '出典', '要確認', '用途', '分類根拠', 'ローカル最終試行', '工程別最終確認', 'Hodoグループ', '較正完了記録']
+OPTIONAL_HEADERS = ['用途', '分類根拠', 'ローカル最終試行', '工程別最終確認', 'Hodoグループ', '較正完了記録']
 HUMAN_HEADERS = ['メモ', 'タグ']
 FIELDS = ['date', 'start', 'end', 'duration', 'title', 'particle', 'momentum', 'source_memo']
 LAYOUTS = {
@@ -302,10 +302,18 @@ def hodo_group_memberships():
                 status = state['status']
                 if state.get('error') or status not in calib_snapshot.LABELS:
                     raise ValueError('unrecognized status')
+                approval = state.get('approval') if isinstance(state.get('approval'), dict) else {}
+                group['raw_status'] = status
+                group['completed_at'] = (approval.get('at') if status == 'approved' else
+                                         state.get('updated_at') if status == 'done' else None)
+                group['approval'] = '対象外'
                 group['status'] = (calib_snapshot.LABELS[status]
                                    + f" [{group['calib_particle']}]"
                                    + (f" {state['step']}" if state.get('step') else ''))
             except FileNotFoundError:
+                group['raw_status'] = 'pending'
+                group['completed_at'] = None
+                group['approval'] = '未承認'
                 group['status'] = '設定済み・未実行'
             except (OSError, ValueError, TypeError):
                 group['status'] = '要確認（Hodoグループ状態を読めない）'
@@ -319,15 +327,19 @@ def hodo_group_memberships():
     for run, groups in by_run.items():
         if len(groups) != 1:
             result[run] = {'display': '要確認（複数所属）',
-                           'status': '要確認（Hodoグループ所属）'}
+                           'status': '要確認（Hodoグループ所属）', 'raw_status': 'unknown',
+                           'completed_at': None, 'approval': '検証不能'}
             continue
         group = groups[0]
         if not group['valid']:
-            result[run] = {'display': f"要確認（{group['name']}）", 'status': group['status']}
+            result[run] = {'display': f"要確認（{group['name']}）", 'status': group['status'],
+                           'raw_status': group.get('raw_status', 'unknown'), 'completed_at': None,
+                           'approval': '検証不能'}
             continue
         result[run] = {
             'display': f"{group['name']}（代表 {run_key(group['representative_run'])}）",
-            'status': group['status'],
+            'status': group['status'], 'raw_status': group.get('raw_status', 'pending'),
+            'completed_at': group.get('completed_at'), 'approval': group.get('approval', '未承認'),
         }
     return result
 
@@ -383,17 +395,31 @@ def build_ledger(sources, previous=None, *, runs=None, snapshotter=calib_snapsho
         snapshot = snapshotter(run)
         state_cache, state_checked_at, display_snapshot, stale_lanes = snapshot_view(snapshot, old, now)
         last_success = dict(old.get('last_success') or {})
+        completion_records = dict(old.get('completion_records') or {})
         states = dict(snapshot.get('lanes') or {})
         if snapshot.get('parent'):
             states['parent'] = snapshot['parent']
         if snapshot['consistent']:
             for lane, state in states.items():
-                usable = (not state.get('error') and not state.get('missing') and not state.get('unverified')
-                          and (state.get('status') != 'approved' or state.get('approval') == '照合済み'))
-                if usable and state.get('status') in ('done', 'awaiting_final_approval', 'approved') and state.get('rc') in (None, 0):
-                    last_success[lane] = {'at': state.get('updated_at'), 'label': state['label'],
-                                          'version': state.get('version'), 'particle': state.get('particle'),
-                                          'scope': state.get('scope') or []}
+                completed_at = state.get('completed_at')
+                completed = (state.get('status') == 'approved' or
+                             (state.get('status') == 'done' and state.get('rc') in (None, 0)))
+                if completed and completed_at and not state.get('error'):
+                    completion_records[lane] = {'at': completed_at,
+                                                'status': '承認記録' if state.get('status') == 'approved' else '処理完了',
+                                                'particle': state.get('particle'),
+                                                'scope': state.get('scope') or [],
+                                                'approval': state.get('approval', '未確認')}
+                    if state.get('status') == 'approved' and state.get('approval') == '照合済み':
+                        last_success[lane] = {'at': completed_at, 'label': state['label'],
+                                              'version': state.get('version'), 'particle': state.get('particle'),
+                                              'scope': state.get('scope') or []}
+            hodo_group = hodo_groups.get(run)
+            if hodo_group and hodo_group.get('raw_status') in ('approved', 'done') and hodo_group.get('completed_at'):
+                completion_records['hodo_group'] = {'at': hodo_group['completed_at'],
+                                                    'status': '処理完了' if hodo_group['raw_status'] == 'done' else '承認記録',
+                                                    'particle': None, 'scope': ['Hodoグループ'],
+                                                    'approval': hodo_group.get('approval', '未確認')}
         if snapshot.get('previous_approval'):
             last_success['historical_approval'] = snapshot['previous_approval']
         conflict_label = '元情報競合（前回取得値）' if source_value_state == 'stale' else '元情報競合'
@@ -426,6 +452,7 @@ def build_ledger(sources, previous=None, *, runs=None, snapshotter=calib_snapsho
                             'snapshot': snapshot, 'display_snapshot': display_snapshot,
                             'state_cache': state_cache, 'state_checked_at': state_checked_at,
                             'stale_lanes': stale_lanes, 'last_success': last_success,
+                            'completion_records': completion_records,
                             'checked_at': checked_at, 'attempted_at': now,
                             'issues': issues}
         usage, reason = classify_usage(run, fields['title'], calibration_candidates, junk_runs)
@@ -441,17 +468,37 @@ def sheet_row(record):
     if snapshot.get('parent'):
         states['parent'] = snapshot['parent']
     fields = record['fields']
+    def end_time_label(start, end):
+        start_match = re.fullmatch(r'(\d{1,2}):(\d{2})(?::(\d{2}))?', str(start).strip())
+        end_match = re.fullmatch(r'(\d{1,2}):(\d{2})(?::(\d{2}))?', str(end).strip())
+        if start_match and end_match:
+            start_seconds = int(start_match[1])*3600 + int(start_match[2])*60 + int(start_match[3] or 0)
+            end_seconds = int(end_match[1])*3600 + int(end_match[2])*60 + int(end_match[3] or 0)
+            if end_seconds < start_seconds:
+                return f'翌日 {end}'
+        return end
+
     presence_labels = {'present': '現在', 'stale': '前回取得', 'absent': '履歴・元表に不在'}
     source_rows = [f"{source} [{presence_labels.get(observation['presence'], '未確認')}]: {item['url']} ({item['run_cell']})"
                    for source, observation in record['sources'].items() for item in observation['records']]
     result = dict(zip(MACHINE_HEADERS, ['']*len(MACHINE_HEADERS)))
+    calibration_label = snapshot['label']
+    hodo_group = record.get('hodo_group')
+    if hodo_group and hodo_group.get('raw_status') not in ('approved', 'done'):
+        if calibration_label in ('較正完了', '工程別の記録あり', '対象範囲の承認済み',
+                                  '自動処理完了（承認不要）'):
+            calibration_label = f"未完了（Hodoグループ: {hodo_group.get('status', '状態未確認')}）"
     result.update({'run_key': record['run_key'], 'run番号': str(record['run']), '元情報': record['source_status'],
-                   '日付': fields['date'], '開始': fields['start'], '終了': fields['end'], '所要時間': fields['duration'],
+                   '日付': fields['date'], '開始': fields['start'],
+                   '終了': end_time_label(fields['start'], fields['end']), '所要時間': fields['duration'],
                    'タイトル': fields['title'], '粒子': fields['particle'], '運動量(原文)': fields['momentum'],
-                   '元シートメモ': fields['source_memo'], '較正状態': snapshot['label'], '解析状態': '未連携',
+                   '元シートメモ': fields['source_memo'], '較正状態': calibration_label, '解析状態': '未連携',
                    '承認照合': '; '.join(f"{lane}: {state.get('approval', '未確認')}" for lane, state in states.items()),
                    '対象版': '; '.join(f"{lane}: {state.get('version', '?')} ({','.join(state.get('scope', []))})" for lane, state in states.items()),
                    '前回成功': json.dumps(record['last_success'], ensure_ascii=False, sort_keys=True) if record['last_success'] else '記録なし',
+                   '較正完了記録': '; '.join(f"{lane}: {entry.get('status', '完了')} {entry.get('at', '時刻不明')}"
+                       +('（現在の対象と不一致）' if entry.get('approval') not in ('照合済み', '対象外') else '')
+                       for lane, entry in sorted(record.get('completion_records', {}).items())) or '記録なし',
                    'ローカル最終確認': record['checked_at'],
                    'ローカル最終試行': record.get('attempted_at', record['checked_at']),
                    '工程別最終確認': '; '.join(f"{lane}: {record.get('state_checked_at', {}).get(lane) or '未確認'}"

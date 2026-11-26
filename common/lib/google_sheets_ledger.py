@@ -16,7 +16,9 @@ PROTECTED_SOURCE_HASHES = {
     'a997e6c3361d1df098d1b3676d8eec318a6b41cbd2bf0ae062ec4da78d5a1f38',
 }
 
-HEADERS = ['run_key', 'run番号', '日付', '開始', '終了', '所要時間', 'タイトル', *HUMAN_HEADERS, '較正状態', 'Hodo', 'Hodoグループ', 'BcIn', 'BcOut', 'D5', '解析状態']
+HEADERS = ['run_key', 'run番号', '粒子', '運動量(原文)', '日付', '開始', '終了', '所要時間',
+           'タイトル', *HUMAN_HEADERS, '較正状態', 'Hodo', 'Hodoグループ', 'BcIn', 'BcOut', 'D5',
+           '較正完了記録', '解析状態']
 HEADERS += [name for name in MACHINE_HEADERS if name not in HEADERS]
 
 
@@ -83,10 +85,13 @@ def plan_updates(grid, records, title):
     column_moves = []
     planned_headers = list(headers)
     for name, anchor in [
-        ('日付', 'run番号'),
+        ('粒子', 'run番号'),
+        ('運動量(原文)', '粒子'),
+        ('日付', '運動量(原文)'),
         ('開始', '日付'),
         ('終了', '開始'),
         ('所要時間', '終了'),
+        ('較正完了記録', 'D5'),
         ('Hodoグループ', 'Hodo'),
     ]:
         if name not in planned_headers or anchor not in planned_headers:

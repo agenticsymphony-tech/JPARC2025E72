@@ -37,8 +37,12 @@ def _entry(run, path, subject_builder):
         label = '較正完了'
     elif status == 'done' and state.get('approval_mode') == 'auto':
         label = '自動処理完了（承認不要）'
+    approval_record = state.get('approval') if isinstance(state.get('approval'), dict) else {}
+    completed_at = (approval_record.get('at') if status == 'approved' and state.get('rc') in (None, 0) else
+                    state.get('updated_at') if status == 'done' and state.get('rc') in (None, 0) else None)
     result = {'status': status, 'raw_status': state['status'], 'label': label,
-              'step': state.get('step'), 'updated_at': state.get('updated_at'), 'rc': state.get('rc'),
+              'step': state.get('step'), 'updated_at': state.get('updated_at'), 'completed_at': completed_at,
+              'rc': state.get('rc'),
               'process_complete': calib_approval.is_process_complete(state) or status == 'done',
               'particle': calib_approval.particle_suffix(state)[0],
               'scope': sorted(calib_approval.plan_step_names(state)),
