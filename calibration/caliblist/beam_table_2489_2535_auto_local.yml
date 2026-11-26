@@ -17,7 +17,7 @@ DEFAULT:
   auto: true
   dry_run: false
   max_iter: 10
-  hdphc_iter: 3
+  hdphc_iter: 10
 
 RUN:
   2489:   # pion 1.000

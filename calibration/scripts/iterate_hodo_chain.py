@@ -143,7 +143,9 @@ def parse_args():
     p.add_argument("--hdphc-iter", type=int, default=hodo_hdphc_rounds.DEFAULT_MAX_ROUNDS,
                    help="maximum hdphc→decode rounds (default 10)")
     p.add_argument("--hdphc-patience", type=int, default=hodo_hdphc_rounds.DEFAULT_PATIENCE,
-                   help="stop after this many rounds without a new best width (default 3)")
+                   help="stop after this many comparable rounds without material improvement (default 3)")
+    p.add_argument("--allow-finished-round", action="store_true",
+                   help="run one explicitly requested PHC round after the stability gate")
     p.add_argument("--adopt", default="auto",
                    help="auto (best comparable peak), 0 (initial correction), or a round index to keep")
     p.add_argument("--skip-hdphc-adopt", action="store_true",
@@ -254,9 +256,11 @@ def run_hdphc_one_round(a, round_i, *, clear_journal):
         )
         runner.warn(f"PHC round {missing[0]} must finish before round {round_i}")
         sys.exit(runner.EXIT_CHECK)
-    if progress["finished"]:
+    if progress["finished"] and not getattr(a, "allow_finished_round", False):
         runner.info(f"PHC series complete ({progress['reason']}); round {round_i} not run")
         return runner.EXIT_SKIP
+    if getattr(a, "allow_finished_round", False):
+        runner.info(f"PHC one-more-round request accepted; running round {round_i}")
     started = time.monotonic()
     runlist = stage_prepare_and_decode(
         a.run, a.kaon, "hdphc", local=a.local, dry_run=False, group=a.group,

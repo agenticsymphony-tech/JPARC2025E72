@@ -473,12 +473,56 @@ def d5_converged_path(run):
 
 
 #_____________________________________________________________________________
-def should_gate_after_step(run, name, rc, *, has_next, automatic):
-    """Wait for human review only after a successful, reviewable step."""
+def _planned_step(raw, index):
+    """Normalize either a YAML step or a serialized plan step."""
+    if isinstance(raw, dict) and isinstance(raw.get("name"), str):
+        return raw["name"], dict(raw.get("opts") or {})
+    return normalize_step(raw, index)
+
+
+#_____________________________________________________________________________
+def hodo_phc_progress(run, opts, steps):
+    """Return the adaptive PHC decision for the completed series."""
+    from common.lib import hodo_hdphc_rounds
+
+    journal = hodo_hdphc_rounds.load_journal(run)
+    max_rounds = max(
+        (int(_planned_step(raw, index)[1].get("hdphc_round", 0))
+         for index, raw in enumerate(steps)
+         if _planned_step(raw, index)[0] == "hodo_hdphc"),
+        default=10,
+    ) or 10
+    return hodo_hdphc_rounds.adaptive_progress(
+        journal,
+        patience=int((opts or {}).get("hdphc_patience", 3)),
+        max_rounds=max_rounds,
+    )
+
+
+#_____________________________________________________________________________
+def next_hodo_phc_round(steps, current_round):
+    """Return the next planned PHC round, if the plan has one."""
+    later_rounds = [
+        int(_planned_step(raw, index)[1].get("hdphc_round", 0))
+        for index, raw in enumerate(steps)
+        if _planned_step(raw, index)[0] == "hodo_hdphc"
+        and int(_planned_step(raw, index)[1].get("hdphc_round", 0)) > int(current_round)
+    ]
+    return min(later_rounds) if later_rounds else None
+
+
+#_____________________________________________________________________________
+def should_gate_after_step(
+    run, name, rc, *, has_next, automatic,
+    hodo_phc_finished=False, force_hodo_phc_review=False,
+):
+    """Wait for review after convergence, not after every PHC round."""
     if rc != runner.EXIT_OK or automatic:
         return False
     if name == "d5_pass":
         return d5_converged_path(run).is_file()
+    if name == "hodo_hdphc":
+        return has_next and (hodo_phc_finished or force_hodo_phc_review)
     return has_next
 
 
@@ -524,6 +568,8 @@ def step_cmd(name, opts, cfg, dry_run):
     elif name == "hodo" or name in HODO_FINE:
         if name in HODO_ONLY:
             parts += ["--only", HODO_ONLY[name]]
+        if name == "hodo_hdphc" and opts.get("allow_finished_round"):
+            parts.append("--allow-finished-round")
         if opts.get("group_config"):
             parts += ["--group-config", str(opts["group_config"])]
         if name == "hodo_hdphc":
@@ -700,6 +746,20 @@ def apply_decide(run, action, note="", hold_id=None, user_id=None):
             blocked_reason = calib_approval.continue_block_reason(run, hold)
             if blocked_reason:
                 runner.fail(f"run{run:05d}: {blocked_reason}")
+        if action == "continue" and hold.get("step") == "hodo_hdphc":
+            from common.lib import hodo_hdphc_rounds
+            round_opts = st.get("opts") or {}
+            current_round = int(round_opts.get("hdphc_round", 0))
+            plan_steps = ((st.get("plan") or {}).get("steps") or [])
+            next_round = next_hodo_phc_round(plan_steps, current_round)
+            journal = hodo_hdphc_rounds.load_journal(run)
+            forced_review = int(st.get("phc_extra_review_round") or 0) == current_round
+            finish_requested = hodo_hdphc_rounds.finish_requested(run, journal)
+            if (next_round is not None and not finish_requested
+                    and (forced_review or hodo_phc_progress(run, round_opts, plan_steps)["finished"])):
+                st["phc_extra_review_round"] = next_round
+            elif finish_requested:
+                st.pop("phc_extra_review_round", None)
         hold = dict(hold)
         hold["decision"] = action
         hold["decided_at"] = utc_now()
@@ -908,7 +968,8 @@ def require_resume_plan(cfg, st):
 #_____________________________________________________________________________
 def make_payload(run, index, name, opts, rc, finished, steps_hist, status,
                  stop_requested=False, hold_requested=False, hold=None,
-                 hold_reason=None, session=None, plan=None, unverified=None):
+                 hold_reason=None, session=None, plan=None, unverified=None,
+                 phc_extra_review_round=None):
     payload = {
         "run": run,
         "index": index,
@@ -930,6 +991,8 @@ def make_payload(run, index, name, opts, rc, finished, steps_hist, status,
         payload["plan"] = plan
     if unverified is not None:
         payload["unverified"] = list(unverified)
+    if phc_extra_review_round is not None:
+        payload["phc_extra_review_round"] = int(phc_extra_review_round)
     if session:
         for key in SESSION_META_KEYS:
             if key in session and session[key] is not None:
@@ -1898,6 +1961,7 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
     last_index = start_index - 1
     prev0 = read_state(cfg["run"]) if not dry_run else None
     unverified = list((prev0 or {}).get("unverified") or []) if prev0 else []
+    phc_extra_review_round = (prev0 or {}).get("phc_extra_review_round")
     stale_retries = {}
     attempted_indices = {row.get("index") for row in ((prev0 or {}).get("steps") or steps_hist)}
     i = start_index
@@ -1943,6 +2007,10 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
                 if not ok_slack:
                     runner.warn(f"stopped Slack note failed: {slack_msg}")
                 runner.fail(detail)
+        if (name == "hodo_hdphc" and phc_extra_review_round is not None
+                and int(opts.get("hdphc_round", 0)) == int(phc_extra_review_round)):
+            command_opts = dict(command_opts)
+            command_opts["allow_finished_round"] = True
         cmd = step_cmd(command_name, command_opts, cfg, dry_run)
         runner.step(f"calib_dispatch {i + 1}/{n_steps}: {name}")
         if not dry_run:
@@ -1951,6 +2019,7 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
                 make_payload(
                     cfg["run"], i, name, opts, None, False, list(steps_hist), "running",
                     session=session, plan=plan, unverified=unverified,
+                    phc_extra_review_round=phc_extra_review_round,
                 ),
             )
         if dry_run:
@@ -2002,6 +2071,7 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
             base = make_payload(
                 cfg["run"], i, name, opts, rc, False, steps_hist, "stopped",
                 session=session, plan=plan, unverified=unverified,
+                phc_extra_review_round=phc_extra_review_round,
             )
             if rc != runner.EXIT_CHECK:
                 write_state(cfg["run"], base)
@@ -2085,6 +2155,7 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
             base = make_payload(
                 cfg["run"], i, name, opts, rc, False, steps_hist, "held",
                 session=session, plan=plan, unverified=unverified,
+                phc_extra_review_round=phc_extra_review_round,
             )
             enter_held(
                 cfg["run"], base, hold, "hold", cfg_steps=cfg["steps"],
@@ -2107,6 +2178,7 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
             stopped_payload = make_payload(
                 cfg["run"], i, name, opts, rc, False, steps_hist, "stopped",
                 session=session, plan=plan,
+                phc_extra_review_round=phc_extra_review_round,
             )
             write_state(cfg["run"], stopped_payload)
             sync_hodo_group_status(
@@ -2124,11 +2196,21 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
             runner.warn(f"stop requested after step {name}; chain paused")
             sys.exit(rc)
 
-        # Human next-step gate: wait in-process for Slack/CLI decide.
-        # D5 passes run through until the aligner records convergence.
+        # Human review is deferred until a PHC series is stable. One extra
+        # round requested at the gate is reviewed immediately afterward.
+        phc_progress = None
+        if name == "hodo_hdphc" and rc == runner.EXIT_OK and not dry_run:
+            phc_progress = hodo_phc_progress(cfg["run"], opts, cfg["steps"])
+        force_hodo_phc_review = (
+            name == "hodo_hdphc"
+            and phc_extra_review_round is not None
+            and int(opts.get("hdphc_round", 0)) == int(phc_extra_review_round)
+        )
         if should_gate_after_step(
             cfg["run"], name, rc, has_next=i + 1 < n_steps,
             automatic=dry_run or bool(cfg.get("auto")),
+            hodo_phc_finished=bool(phc_progress and phc_progress["finished"]),
+            force_hodo_phc_review=force_hodo_phc_review,
         ):
             # Refuse the gate if Socket Mode bot cannot be ensured.
             _ensure_slack_bot_for_gates(cfg, dry_run)
@@ -2140,6 +2222,7 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
             base = make_payload(
                 cfg["run"], i, name, opts, rc, False, steps_hist, "held",
                 session=session, plan=plan, unverified=unverified,
+                phc_extra_review_round=phc_extra_review_round,
             )
             # Do not mark_unverified: this step succeeded.
             enter_held(cfg["run"], base, hold, "hold", cfg_steps=None)
@@ -2150,8 +2233,17 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
             )
             if calib_approval.step_can_repeat_resi(name, opts):
                 mark_gate_waiter(cfg["run"], waiting=True)
+            gate_opts = dict(opts)
+            if name == "hodo_hdphc":
+                gate_opts["_hdphc_more_rounds"] = (
+                    next_hodo_phc_round(cfg["steps"], opts.get("hdphc_round", 0))
+                    is not None
+                )
+                gate_opts["_hdphc_gate_reason"] = (
+                    phc_progress.get("reason") if phc_progress else "extra_round"
+                )
             ok_slack, slack_msg = calib_approval.notify_step_gate_slack(
-                cfg["run"], name, i, hold_id=hold.get("id"), opts=opts,
+                cfg["run"], name, i, hold_id=hold.get("id"), opts=gate_opts,
             )
             if not ok_slack:
                 runner.warn(f"step-gate Slack note failed: {slack_msg}")
@@ -2168,6 +2260,9 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
                     f"step_gate stop; staying held after {name} (rc={rc})"
                 )
                 sys.exit(rc)
+            if name == "hodo_hdphc" and decision == "continue":
+                decided_state = read_state(cfg["run"]) or {}
+                phc_extra_review_round = decided_state.get("phc_extra_review_round")
             if decision == "resi-again":
                 runner.info(
                     "step_gate resi-again; re-running calibration from resi onward"

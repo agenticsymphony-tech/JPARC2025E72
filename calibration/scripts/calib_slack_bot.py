@@ -210,6 +210,11 @@ def build_app(bot_cfg):
             value = ""
             if actions and isinstance(actions[0], dict):
                 value = str(actions[0].get("value") or "")
+            clicked_label = ""
+            if actions and isinstance(actions[0], dict):
+                action_text = actions[0].get("text") or {}
+                if isinstance(action_text, dict):
+                    clicked_label = str(action_text.get("text") or "")
             text = f"{op} {value}".strip()
             ok, message, ephemeral = handle_calib_request(
                 bot_cfg, user_id, channel_id, text,
@@ -221,7 +226,8 @@ def build_app(bot_cfg):
                     "phc-finish": "最良値を採用して終了",
                     "approve": "最終承認", "revoke": "承認を取り消す",
                 }
-                result = f"*run{int(value.split(':')[0]):05d}* 【選択済み】{labels.get(op, op)}"
+                selected_label = clicked_label or labels.get(op, op)
+                result = f"*run{int(value.split(':')[0]):05d}* 【選択済み】{selected_label}"
                 original = body.get("message") or {}
                 original_blocks = original.get("blocks") or [
                     block for attachment in original.get("attachments") or []
@@ -235,6 +241,8 @@ def build_app(bot_cfg):
                     result += "\n反復を終了し、最良ラウンドの採用と採用後QAを行います。最終承認はQA確認後に別途行ってください。"
                 elif op == "resi-again":
                     result += "\nresiから再decodeして反復します。T0・driftは繰り返しません。"
+                elif op == "proceed" and selected_label == "もう1回だけ回して再判定":
+                    result += "\nPHCを1回だけ追加し、その結果で改めて確認を出します。"
                 elif op in ("proceed", "retry", "phc-go"):
                     result += "\n操作を受け付けました。次の結果をお待ちください。"
                 elif op == "gate-stop":

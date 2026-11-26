@@ -226,7 +226,8 @@ def adaptive_progress(journal, *, patience=DEFAULT_PATIENCE, max_rounds=DEFAULT_
             if selected is not None and selected["round"] != best_round:
                 best_round, best_width = selected["round"], selected["width"]
                 without_improvement = 0
-            elif entry["round"] > 0 and selected is not None:
+            elif (entry["round"] > 0 and entry["comparable"]
+                    and selected is not None):
                 without_improvement += 1
             continue
         width = entry.get("width")
@@ -241,10 +242,10 @@ def adaptive_progress(journal, *, patience=DEFAULT_PATIENCE, max_rounds=DEFAULT_
             without_improvement += 1
     completed = max((int(entry["round"]) for entry in journal), default=0)
     reason = None
-    if completed >= max_rounds:
-        reason = "round_limit"
-    elif best_round is not None and without_improvement >= patience:
+    if best_round is not None and without_improvement >= patience:
         reason = "no_improvement"
+    elif completed >= max_rounds:
+        reason = "round_limit"
     return {
         "finished": reason is not None, "reason": reason,
         "completed": completed, "best_round": best_round, "best_width": best_width,

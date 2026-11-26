@@ -2,7 +2,7 @@ HODO_GROUP:
   runs: [2177, 2178, 2179, 2180]
   representative_run: 2177
   calib_particle: kaon
-  hdphc_iter: 3
+  hdphc_iter: 10
 
 DEFAULT:
   calib_particle: kaon
