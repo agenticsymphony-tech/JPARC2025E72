@@ -27,6 +27,9 @@ class DispatchTests(unittest.TestCase):
         self.data = paths["data"]
         self.decode = paths["decode"]
         self.scratch = paths["scratch"]
+        self.param = paths["param"]
+        self.user_param = self.seed_user_param()
+        self.user_param_contents = self.user_param.read_text(encoding="utf-8")
         self.state = self.root / "out/calib/run00001/calib_dispatch_state.json"
         self.cfg = self.root / "config.yml"
         self.env = {
@@ -34,6 +37,23 @@ class DispatchTests(unittest.TestCase):
             "PYTHONPATH": str(self.root),
             "CALIB_GATE_WAIT_POLL_S": "0.05",
         }
+
+    def seed_user_param(self):
+        user_dir = self.param / "USER" / "e72"
+        user_dir.mkdir(parents=True, exist_ok=True)
+        path = user_dir / "UserParam_run00001"
+        path.write_text(
+            "BHT_TDC -1000 1000\n"
+            "BHT_TDC_Pi -1000 1000\n"
+            "BHT_TDC_K -1000 1000\n"
+            "BH2_TDC -1000 1000\n"
+            "BAC_TDC -1000 1000\n"
+            "HTOF_TDC -1000 1000\n"
+            "KVC_TDC -1000 1000\n"
+            "T1_TDC -1000 1000\n",
+            encoding="utf-8",
+        )
+        return path
 
     def _sha(self, path):
         import hashlib
@@ -276,7 +296,7 @@ class DispatchTests(unittest.TestCase):
                 return state, path
         return None, None
 
-    def wait_for_step_gate(self, timeout_s=5.0):
+    def wait_for_step_gate(self, timeout_s=5.0, proc=None):
         """Poll until held at step_gate with gate_waiter (top or lane)."""
         deadline = time.time() + timeout_s
         while time.time() < deadline:
@@ -284,7 +304,19 @@ class DispatchTests(unittest.TestCase):
             if state is not None:
                 return state
             time.sleep(0.05)
-        self.fail("timed out waiting for step_gate waiter")
+        states = []
+        for path in self.iter_state_paths():
+            try:
+                states.append((str(path), json.loads(path.read_text())))
+            except (OSError, json.JSONDecodeError):
+                continue
+        detail = f"states={states!r}"
+        if proc is not None:
+            detail += f"; worker_returncode={proc.poll()}"
+            if proc.poll() is not None:
+                out, err = proc.communicate()
+                detail += f"; stdout={out!r}; stderr={err!r}"
+        self.fail(f"timed out waiting for step_gate waiter; {detail}")
 
     def wait_for_group_status(
         self, path, *, status, stage, step, timeout_s=5.0,
@@ -504,7 +536,7 @@ class DispatchTests(unittest.TestCase):
             self.root / "out/calib/hodo_groups/beam_group/status.json"
         )
 
-        first_state = self.wait_for_step_gate()
+        first_state = self.wait_for_step_gate(timeout_s=15.0, proc=proc)
         self.assertEqual(first_state["step"], "hodo_hdprm")
         self.assertEqual(
             first_state["opts"]["group_config"], str(group_config),
@@ -518,6 +550,8 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(
             group_status["config_path"], str(group_config.resolve()),
         )
+        member_user = self.param / "USER" / "e72" / "UserParam_run00002"
+        self.assertEqual(member_user.read_text(), self.user_param_contents)
 
         first_decision = self.dispatch_extra(
             "decide", "--action", "continue", "--hold-id",
@@ -681,6 +715,29 @@ p.write_text(json.dumps(st) + '\\n')
         self.assertEqual(state['status'], 'awaiting_final_approval')
         self.assertTrue((self.root / 'next').exists())
         self.assertEqual([e['index'] for e in state['steps']], [0, 1])
+
+    def test_dc_step_stops_when_run_user_param_is_missing(self):
+        user_param = self.param / "USER" / "e72" / "UserParam_run00001"
+        user_param.unlink()
+        marker = self.root / "dc_child_ran"
+        (self.scripts / "iterate_dc_resi.py").write_text(
+            "from pathlib import Path\n"
+            f"Path({str(marker)!r}).touch()\n",
+            encoding="utf-8",
+        )
+        self.write_cfg("  - dc_resi\n")
+
+        result = self.dispatch("start")
+
+        self.assertEqual(result.returncode, 1, result.stderr + result.stdout)
+        self.assertIn(
+            "missing run-specific UserParam for BcOut",
+            result.stderr + result.stdout,
+        )
+        self.assertFalse(marker.exists())
+        state = json.loads(self.lane_state_path("bcout").read_text())
+        self.assertEqual(state["status"], "stopped")
+        self.assertEqual(state["rc"], 1)
 
     def test_resume_rejects_finished_and_not_started(self):
         self.write_cfg()

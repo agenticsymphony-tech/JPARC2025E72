@@ -99,9 +99,13 @@ def populate_dispatch_lib(
 
     shutil.copy(repo / "calibration" / "scripts" / "calib_dispatch.py", scripts)
     shutil.copy(repo / "calibration" / "scripts" / "calib_convergence.py", scripts)
+    # Dispatch calls ledger sync on transitions; keep tests local and silent.
+    (scripts / "sync_run_ledger.py").write_text(
+        "raise SystemExit(0)\n", encoding="utf-8",
+    )
     for name in (
         "runner.py", "calib_approval.py", "qa_session.py",
-        "calib_anomaly.py", "calib_progress.py",
+        "calib_anomaly.py", "calib_progress.py", "beam_run_condition.py",
         "calib_lanes.py", "fit_validity.py", "calib_list.py", "calib_state_io.py",
         "calib_yaml_io.py", "calib_auto.py", "hodo_group.py",
     ):
