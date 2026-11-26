@@ -305,7 +305,7 @@ def hodo_group_memberships():
                 approval = state.get('approval') if isinstance(state.get('approval'), dict) else {}
                 group['raw_status'] = status
                 group['completed_at'] = (approval.get('at') if status == 'approved' else
-                                         state.get('updated_at') if status == 'done' else None)
+                                         state.get('updated_at') if status in ('awaiting_final_approval', 'done') else None)
                 group['approval'] = '対象外'
                 group['status'] = (calib_snapshot.LABELS[status]
                                    + f" [{group['calib_particle']}]"
@@ -396,17 +396,23 @@ def build_ledger(sources, previous=None, *, runs=None, snapshotter=calib_snapsho
         state_cache, state_checked_at, display_snapshot, stale_lanes = snapshot_view(snapshot, old, now)
         last_success = dict(old.get('last_success') or {})
         completion_records = dict(old.get('completion_records') or {})
+        completion_records.pop('parent', None)
+        if hodo_groups.get(run):
+            completion_records.pop('hodo', None)
         states = dict(snapshot.get('lanes') or {})
         if snapshot.get('parent'):
             states['parent'] = snapshot['parent']
         if snapshot['consistent']:
             for lane, state in states.items():
                 completed_at = state.get('completed_at')
-                completed = (state.get('status') == 'approved' or
+                completed = (state.get('status') in ('approved', 'awaiting_final_approval') or
                              (state.get('status') == 'done' and state.get('rc') in (None, 0)))
-                if completed and completed_at and not state.get('error'):
+                if (lane != 'parent' and not (lane == 'hodo' and hodo_groups.get(run))
+                        and completed and completed_at and not state.get('error')):
                     completion_records[lane] = {'at': completed_at,
-                                                'status': '承認記録' if state.get('status') == 'approved' else '処理完了',
+                                                'status': ('承認記録' if state.get('status') == 'approved' else
+                                                           '処理完了・最終確認待ち' if state.get('status') == 'awaiting_final_approval'
+                                                           else '処理完了'),
                                                 'particle': state.get('particle'),
                                                 'scope': state.get('scope') or [],
                                                 'approval': state.get('approval', '未確認')}
@@ -415,9 +421,12 @@ def build_ledger(sources, previous=None, *, runs=None, snapshotter=calib_snapsho
                                               'version': state.get('version'), 'particle': state.get('particle'),
                                               'scope': state.get('scope') or []}
             hodo_group = hodo_groups.get(run)
-            if hodo_group and hodo_group.get('raw_status') in ('approved', 'done') and hodo_group.get('completed_at'):
+            if (hodo_group and hodo_group.get('raw_status') in ('approved', 'awaiting_final_approval', 'done')
+                    and hodo_group.get('completed_at')):
                 completion_records['hodo_group'] = {'at': hodo_group['completed_at'],
-                                                    'status': '処理完了' if hodo_group['raw_status'] == 'done' else '承認記録',
+                                                    'status': ('処理完了・最終確認待ち' if hodo_group['raw_status'] == 'awaiting_final_approval'
+                                                               else '処理完了' if hodo_group['raw_status'] == 'done'
+                                                               else '承認記録'),
                                                     'particle': None, 'scope': ['Hodoグループ'],
                                                     'approval': hodo_group.get('approval', '未確認')}
         if snapshot.get('previous_approval'):
@@ -503,7 +512,7 @@ def sheet_row(record):
     if hodo_group and hodo_group.get('raw_status') not in ('approved', 'done'):
         if calibration_label in ('較正完了', '工程別の記録あり', '対象範囲の承認済み',
                                   '自動処理完了（承認不要）'):
-            calibration_label = f"未完了（Hodoグループ: {hodo_group.get('status', '状態未確認')}）"
+            calibration_label = f"処理完了・Hodo最終確認待ち（{hodo_group.get('status', '状態未確認')}）"
     result.update({'run_key': record['run_key'], 'run番号': str(record['run']), '元情報': record['source_status'],
                    '開始': timestamp_label(fields['date'], fields['start']),
                    '終了': timestamp_label(fields['date'], fields['end'], day_offset),
@@ -514,7 +523,7 @@ def sheet_row(record):
                    '対象版': '; '.join(f"{lane}: {state.get('version', '?')} ({','.join(state.get('scope', []))})" for lane, state in states.items()),
                    '前回成功': json.dumps(record['last_success'], ensure_ascii=False, sort_keys=True) if record['last_success'] else '記録なし',
                    '較正完了記録': '; '.join(f"{lane}: {entry.get('status', '完了')} {entry.get('at', '時刻不明')}"
-                       +('（現在の対象と不一致）' if entry.get('approval') not in ('照合済み', '対象外') else '')
+                       +('（現在の対象と不一致）' if any(word in entry.get('approval', '') for word in ('不一致', '検証不能')) else '')
                        for lane, entry in sorted(record.get('completion_records', {}).items())) or '記録なし',
                    'ローカル最終確認': record['checked_at'],
                    'ローカル最終試行': record.get('attempted_at', record['checked_at']),

@@ -39,7 +39,8 @@ def _entry(run, path, subject_builder):
         label = '自動処理完了（承認不要）'
     approval_record = state.get('approval') if isinstance(state.get('approval'), dict) else {}
     completed_at = (approval_record.get('at') if status == 'approved' and state.get('rc') in (None, 0) else
-                    state.get('updated_at') if status == 'done' and state.get('rc') in (None, 0) else None)
+                    state.get('updated_at') if status in ('awaiting_final_approval', 'done')
+                    and state.get('rc') in (None, 0) else None)
     result = {'status': status, 'raw_status': state['status'], 'label': label,
               'step': state.get('step'), 'updated_at': state.get('updated_at'), 'completed_at': completed_at,
               'rc': state.get('rc'),
@@ -119,7 +120,7 @@ def snapshot_run(run, *, folder=None, subject_builder=None, retries=3):
                         previous_approval = {key: event.get(key) for key in ('at', 'lane', 'subject_sha')}
             if before != _tokens(folder):
                 continue
-            current = list(lanes.values()) + ([parent] if parent else [])
+            current = list(lanes.values()) or ([parent] if parent else [])
             statuses = {row.get('status') for row in current}
             labels = []
             if statuses & {'failed', 'error'}:
@@ -130,7 +131,19 @@ def snapshot_run(run, *, folder=None, subject_builder=None, retries=3):
                 labels.append('保留/停止あり')
             if 'unknown' in statuses:
                 labels.append('未確認あり')
-            label = ' / '.join(labels) if labels else (parent['label'] if parent else ('工程別の記録あり' if lanes else '未連携'))
+            if statuses & {'awaiting_final_approval', 'finished'}:
+                labels.append('処理完了・最終確認待ち')
+            if any(row.get('status') == 'approved' and '要確認' in row.get('approval', '')
+                   for row in current):
+                labels.append('承認対象差分あり')
+            if labels:
+                label = ' / '.join(labels)
+            elif lanes and statuses <= {'approved', 'done'}:
+                label = ('対象範囲の承認済み' if statuses == {'approved'}
+                         and not any('要確認' in row.get('approval', '') for row in current)
+                         else '較正完了')
+            else:
+                label = parent['label'] if parent else ('工程別の記録あり' if lanes else '未連携')
             return {'run': run, 'consistent': True, 'parent': parent, 'lanes': lanes,
                     'previous_approval': previous_approval, 'label': label,
                     'analysis': '未連携'}
