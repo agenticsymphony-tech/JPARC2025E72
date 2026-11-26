@@ -45,6 +45,7 @@ import yaml
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 from common.lib import calib_approval, calib_lanes, calib_yaml_io, config, hodo_group, runner  # noqa: E402
 from common.lib.calib_state_io import locked_path, write_json  # noqa: E402
+import calib_session as cs  # noqa: E402
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 KNOWN_STEPS = (
@@ -2461,10 +2462,12 @@ def lane_session_path(run, lane):
 
 #_____________________________________________________________________________
 def cfg_for_lane_resume(cfg, lane):
-    """Prefer per-lane session.yml so plan fingerprint matches the worker state.
+    """Use the lane plan while inheriting the current session's auto mode.
 
-    Top-level calib_session.yml may list all lanes; lane state.plan is only that
-    lane's steps (and its local/force flags). Resume must use the lane session.
+    Lane steps and physics settings must match the saved worker plan. The
+    session-level auto mode is operational and is intentionally not part of
+    that plan fingerprint, so a resumed worker must use the current parent
+    session's value rather than a stale value copied into lane/session.yml.
     """
     lane = str(lane or "").strip()
     if not lane:
@@ -2473,6 +2476,11 @@ def cfg_for_lane_resume(cfg, lane):
     if not path.is_file():
         return cfg
     _, lane_cfg = load_config(path)
+    parent_path = cs.session_path(cfg["run"])
+    parent_cfg = cfg
+    if parent_path.is_file():
+        _, parent_cfg = load_config(parent_path)
+    lane_cfg["auto"] = bool(parent_cfg.get("auto", lane_cfg.get("auto", False)))
     return lane_cfg
 
 
@@ -2504,12 +2512,22 @@ def dump_lane_session(cfg, lane, steps) -> Path:
 
 
 #_____________________________________________________________________________
-def spawn_lane_worker(cfg, lane, steps, dry_run) -> subprocess.Popen:
-    session = dump_lane_session(cfg, lane, steps)
+def spawn_lane_worker(cfg, lane, steps, dry_run, *, resume=False) -> subprocess.Popen:
+    if resume:
+        session = lane_session_path(cfg["run"], lane)
+        if not session.is_file():
+            runner.fail(
+                f"run{int(cfg['run']):05d}: lane [{lane}] has no saved "
+                f"session to resume: {session}"
+            )
+        command = "resume"
+    else:
+        session = dump_lane_session(cfg, lane, steps)
+        command = "start"
     cmd = [
         sys.executable,
         str(SCRIPT_DIR / "calib_dispatch.py"),
-        "start",
+        command,
         str(session),
     ]
     if dry_run:
@@ -2583,7 +2601,9 @@ def _coordinator_outcome_for_lane(run, lane, rc):
 
 
 #_____________________________________________________________________________
-def run_lane_coordinator(cfg, dry_run, lane_steps: dict, *, prior_lanes=None):
+def run_lane_coordinator(
+    cfg, dry_run, lane_steps: dict, *, prior_lanes=None, resume_lanes=None,
+):
     """Run Hodo and DC lanes in parallel; start D5 after both DC approvals."""
     if dry_run:
         codes = []
@@ -2602,6 +2622,7 @@ def run_lane_coordinator(cfg, dry_run, lane_steps: dict, *, prior_lanes=None):
         runner.info("calib_dispatch dry-run plan complete (no lane workers started)")
         sys.exit(runner.worst(codes))
     run = int(cfg["run"])
+    resume_lanes = {str(lane) for lane in (resume_lanes or ())}
     status = {lane: "pending" for lane in lane_steps}
     if isinstance(prior_lanes, dict):
         for lane, lane_st in prior_lanes.items():
@@ -2631,7 +2652,10 @@ def run_lane_coordinator(cfg, dry_run, lane_steps: dict, *, prior_lanes=None):
         )
 
     def start_lane(lane):
-        procs[lane] = spawn_lane_worker(cfg, lane, lane_steps[lane], dry_run)
+        procs[lane] = spawn_lane_worker(
+            cfg, lane, lane_steps[lane], dry_run,
+            resume=lane in resume_lanes,
+        )
         status[lane] = "running"
         write_parent()
 
@@ -3058,7 +3082,6 @@ def do_resume(cfg, dry_run, *, lane=None):
         )
     if st.get("mode") == "lane_coordinator" and not calib_lanes.active_lane():
         lane_steps = calib_lanes.split_steps_by_lane(cfg["steps"])
-        prior = st.get("lanes") if isinstance(st.get("lanes"), dict) else {}
         actual = collect_lane_statuses(run)
         if lane_steps and all(
             calib_lanes.lane_complete_for_deps(actual.get(lane)) for lane in lane_steps
@@ -3076,11 +3099,56 @@ def do_resume(cfg, dry_run, *, lane=None):
                 mark_awaiting_final(run, base, automatic=bool(cfg.get("auto")))
             runner.info(f"run{run:05d}: all lane states complete; awaiting final QA")
             sys.exit(runner.EXIT_OK)
-        if prior and all(prior.get(lane) == "done" for lane in lane_steps):
-            runner.fail(f"run{run:05d}: all lanes done; nothing to resume")
+        resume_lanes = set()
+        prior_lanes = {}
+        for lane in lane_steps:
+            lane_state = read_state(run, lane=lane)
+            if lane_state is None:
+                lane_state_path = state_path(run, lane=lane)
+                if lane_state_path.is_file():
+                    runner.fail(
+                        f"run{run:05d}: lane [{lane}] state exists but is unreadable; "
+                        "refusing to infer a fresh start"
+                    )
+                status = actual.get(lane)
+                if status in (None, "", "pending"):
+                    # No lane checkpoint and no prior work: start this lane.
+                    continue
+                if status in {"running", "held"}:
+                    runner.fail(
+                        f"run{run:05d}: lane [{lane}] is {status} but has no "
+                        "readable lane state; refusing a duplicate start"
+                    )
+                runner.fail(
+                    f"run{run:05d}: lane [{lane}] has coordinator status "
+                    f"{status!r} without its lane state; refusing to infer a checkpoint"
+                )
+            lane_status = str(lane_state.get("status") or "")
+            if lane_status in {"running", "held"}:
+                runner.fail(
+                    f"run{run:05d}: lane [{lane}] is {lane_status}; "
+                    "resolve that lane before coordinator resume"
+                )
+            if lane_status == "stopped":
+                lane_cfg = cfg_for_lane_resume(cfg, lane)
+                require_resume_plan(lane_cfg, lane_state)
+                start_index = resume_start_index(lane_state)
+                validate_residual_before_resume(
+                    run, lane_cfg, start_index, lane=lane,
+                )
+                resume_lanes.add(lane)
+                continue
+            if calib_lanes.lane_complete_for_deps(lane_status):
+                prior_lanes[lane] = lane_status
+                continue
+            runner.fail(
+                f"run{run:05d}: lane [{lane}] has unsupported resume status "
+                f"{lane_status!r}"
+            )
         _ensure_slack_bot_for_gates(cfg, dry_run)
         run_lane_coordinator(
-            cfg, dry_run, lane_steps, prior_lanes=prior,
+            cfg, dry_run, lane_steps,
+            prior_lanes=prior_lanes, resume_lanes=resume_lanes,
         )
         return
     require_resume_plan(cfg, st)

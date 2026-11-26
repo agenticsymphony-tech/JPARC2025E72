@@ -419,6 +419,34 @@ def continue_from_state(cfg, st, dry_run, want_lanes=None):
             f"use ./ops.py status {run}"
         )
 
+    # A full request on a stopped coordinator must resume all lane checkpoints
+    # together. Resuming only the first requested lane silently strands siblings.
+    if (
+        st.get("mode") == "lane_coordinator"
+        and status == "stopped"
+        and want
+    ):
+        planned_lanes = set(calib_lanes.requested_lanes(cfg.get("steps") or []))
+        if planned_lanes and planned_lanes.issubset(set(want)):
+            want_held = calib_lanes.overlap_lanes(
+                want, calib_lanes.held_lanes(lane_status),
+            )
+            if not want_held:
+                want_running = calib_lanes.overlap_lanes(
+                    want, calib_lanes.running_lanes(lane_status),
+                )
+                if want_running:
+                    runner.fail(
+                        f"run{run:05d}: requested lane(s) already running "
+                        f"{want_running}; refusing to start duplicate workers"
+                    )
+                runner.info(
+                    f"run{run:05d}: resuming stopped coordinator for "
+                    f"requested lanes {calib_lanes.requested_lanes(cfg.get('steps') or [])}"
+                )
+                cd.do_resume(cfg, dry_run)
+                return
+
     # Prefer explicit want lanes over top-level state.
     if want:
         for lane in want:
