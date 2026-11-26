@@ -113,7 +113,10 @@ def post_dc_qa(
     automatic = bool(((manifest or {}).get("meta") or {}).get("auto"))
     for path in paths:
         caption = f"run{run:05d} dc {mode} {path.name}"
-        fit_rc = ((manifest or {}).get("meta") or {}).get("fit_rc")
+        manifest_meta = (manifest or {}).get("meta") or {}
+        if manifest_meta.get("qa_only"):
+            caption += "\n【QA-only】既存decodeのQA再生成です。較正パラメータは書き換えていません。"
+        fit_rc = manifest_meta.get("fit_rc")
         if fit_rc == 2 and mode in ("resi", "reso"):
             caption += (
                 f"\n【反復途中】未収束のため decode → 同じ {mode} を自動反復します。"
@@ -166,9 +169,10 @@ def try_post_after_dcprm(
             session.setdefault("meta", {})["dcgeo_scope"] = (
                 dcgeo_scope.manifest_scope(param_path(run, mode, kaon=kaon))
             )
-        qa_session.attach_params(
-            session, [param_path(run, mode, kaon=kaon)], role="written",
-        )
+        if not (session.get("meta") or {}).get("qa_only"):
+            qa_session.attach_params(
+                session, [param_path(run, mode, kaon=kaon)], role="written",
+            )
         manifest_path = qa_session.write_manifest(
             session, source_hashes=hashes, output_pdfs=sealed,
         )

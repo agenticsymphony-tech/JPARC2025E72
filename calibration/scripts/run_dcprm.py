@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """BC (BLC) drift chamber calibration: fit, then write the params.
 
-Usage: run_dcprm.py <run...> {t0,drift,resi,reso} [--bcout|--bcin|--all] [--separate] [--kaon] [--debug] [--force]
+Usage: run_dcprm.py <run...> {t0,drift,resi,reso} [--bcout|--bcin|--all] [--separate] [--kaon] [--debug] [--qa-only] [--force]
   t0     BLC_TDC -> DCTDC (update_param.py dctdc)
   drift  BLC_DRFT -> DCDRFT (BLC_DRFT writes param/DCDRFT/<sub>/DCDriftParam_runXXXXX_<S>.root itself)
   resi   BLC_residual -> DCGEO Ofs (update_param.py residual)
@@ -185,7 +185,10 @@ def do_reso(run, suffix, args):
             rc = error.code if isinstance(error.code, int) else runner.EXIT_FAIL
             runner.warn(f"BLC_pull ({d}) stopped with exit={rc}; attempting the available QA")
             break
-    if rc == runner.EXIT_OK:
+    qa_only = bool(getattr(args, "qa_only", False))
+    if qa_only:
+        session.setdefault("meta", {})["qa_only"] = True
+    if rc == runner.EXIT_OK and not qa_only:
         opts = ["--all" if args.all else chamber_flag(args)] + (["--separate"] if args.separate else [])
         try:
             rc = runner.update_param(run, suffix, "resolution", *opts, debug=args.debug)
@@ -207,12 +210,17 @@ def main():
                        help="reso only: one common Res for BLC1+BLC2 (p = mean of both); with --separate: 4 groups")
     parser.add_argument("--separate", action="store_true",
                         help="reso only: common Res per a/b (default one Res for a+b)")
+    parser.add_argument("--qa-only", action="store_true",
+                        help="reso only: regenerate pull QA from the existing decode; never write parameters")
     args = parser.parse_args()
-    if (args.all or args.separate) and args.mode != "reso":
-        runner.fail("--all and --separate are for mode reso only")
+    if (args.all or args.separate or args.qa_only) and args.mode != "reso":
+        runner.fail("--all, --separate, and --qa-only are for mode reso only")
+    if args.qa_only and args.debug:
+        runner.fail("--qa-only and --debug are separate modes; do not combine them")
     suffix = runner.suffix_of(args)
     runner.info(f"mode {args.mode}, suffix {suffix}, " + ("BcIn+BcOut" if args.all else chamber(args))
-                + (", --debug (no param written)" if args.debug else ""))
+                + (", --debug (no param written)" if args.debug else "")
+                + (", --qa-only (no param write)" if args.qa_only else ""))
     codes = {}
     for run in args.runs:
         with lock_runs((run,)):
