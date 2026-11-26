@@ -83,6 +83,54 @@ class AwaitingBlocksTests(unittest.TestCase):
         self.assertIn("run00042 BcIn DC 分解能補正", update.call_args.args[2])
         self.assertIsNotNone(update.call_args.kwargs["blocks"])
 
+    def test_unchanged_approval_notice_refreshes_its_buttons(self):
+        from common.lib import final_qa_index, slack_notify
+
+        state = {"step": "dc_reso", "opts": {"bcin": True}}
+        subject = {"run": 42}
+        subject_sha = "12345678abcdef"
+        key = f"awaiting_final_approval:{subject_sha[:8]}"
+        pdf_index = {
+            "n_pdf": 1,
+            "pdfs": [{
+                "name": "run00042_BLC1_DRIFT_K.pdf",
+                "exec_id": "exec-1",
+                "sha": "pdf-sha-1",
+            }],
+        }
+        text = (
+            "*run00042 BcIn DC分解能補正｜最終承認待ち*\n"
+            "QA detail\n"
+            "subject_sha=12345678… QA PDF=1件。"
+            "/calib approve 42  (Web: final_approval_web port 8766)"
+        )
+        previous = {
+            "failures": {key: {"text": text, "ts": "123.456"}},
+            "posts": {
+                "drift|K|run00042_BLC1_DRIFT_K.pdf": {
+                    "pdf": "run00042_BLC1_DRIFT_K.pdf",
+                    "exec_id": "exec-1",
+                    "pdf_sha": "pdf-sha-1",
+                },
+            },
+        }
+        with mock.patch.object(self.approval, "build_subject", return_value=subject), \
+             mock.patch.object(self.approval, "subject_sha", return_value=subject_sha), \
+             mock.patch.object(self.approval, "awaiting_title", return_value="run00042 BcIn DC分解能補正"), \
+             mock.patch.object(self.approval, "awaiting_stage_summary", return_value="QA detail"), \
+             mock.patch.object(final_qa_index, "index_from_subject", return_value=pdf_index), \
+             mock.patch.object(slack_notify, "load_state", return_value=previous), \
+             mock.patch.object(slack_notify, "try_notify_failure", return_value=(True, "updated failure")) as notify, \
+             mock.patch.object(slack_notify, "try_update_failure_message") as update:
+            ok, message = self.approval.notify_awaiting_slack(42, subject_sha, state)
+
+        self.assertTrue(ok)
+        self.assertEqual(message, "updated failure")
+        notify.assert_called_once()
+        self.assertEqual(notify.call_args.args[1], key)
+        self.assertIsNotNone(notify.call_args.kwargs["blocks"])
+        update.assert_not_called()
+
     def test_missing_final_pdf_is_resent_from_sealed_manifest(self):
         from common.lib import qa_delivery, slack_notify
 
@@ -163,6 +211,17 @@ class AwaitingBlocksTests(unittest.TestCase):
             ["calib_step_proceed", "calib_step_refit", "calib_step_stop"],
         )
         self.assertEqual({e["value"] for e in actions}, {"7:abc12def"})
+
+    def test_d5_gate_labels_an_extra_alignment_round(self):
+        blocks = self.approval.step_gate_action_blocks(
+            7, "d5_pass", 1, hold_id="d5hold", opts={"pass": 2},
+        )
+        actions = blocks[1]["elements"]
+        refit = next(
+            button for button in actions
+            if button["action_id"] == "calib_step_refit"
+        )
+        self.assertEqual(refit["text"]["text"], "もう一周位置合わせ")
 
     def test_only_successful_phc_gates_offer_adopt_and_finish(self):
         blocks=self.approval.step_gate_action_blocks(7,"hodo_hdphc",0,hold_id="current")

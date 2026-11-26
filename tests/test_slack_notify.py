@@ -262,6 +262,48 @@ class SlackNotifyUnitTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("channel_not_found", msg)
 
+    def test_notify_failure_refreshes_controls_when_text_is_unchanged(self):
+        calls = []
+        controls = [{"type": "actions", "elements": [{"type": "button", "action_id": "approve"}]}]
+
+        def fake_api(method, token, payload, as_json=True):
+            calls.append((method, payload))
+            if method == "chat.postMessage":
+                return True, {"ok": True, "ts": "444.555"}, "ok"
+            if method == "chat.update":
+                return True, {"ok": True}, "ok"
+            return False, {}, f"unexpected {method}"
+
+        with mock.patch.object(self.sn, "_api", side_effect=fake_api):
+            first = self.sn.notify_failure(
+                30, "awaiting_final_approval:deadbeef", "Approval pending",
+                config_path=self.cfg,
+            )
+            second = self.sn.notify_failure(
+                30, "awaiting_final_approval:deadbeef", "Approval pending",
+                config_path=self.cfg, blocks=controls,
+            )
+            third = self.sn.notify_failure(
+                30, "awaiting_final_approval:deadbeef", "Approval pending",
+                config_path=self.cfg, blocks=controls,
+            )
+
+        self.assertTrue(first[0], first[1])
+        self.assertTrue(first[2])
+        self.assertTrue(second[0], second[1])
+        self.assertFalse(second[2])
+        self.assertTrue(third[0], third[1])
+        self.assertIn("dedup", third[1])
+        self.assertFalse(third[2])
+        update_calls = [(method, payload) for method, payload in calls if method == "chat.update"]
+        self.assertEqual(len(update_calls), 1)
+        self.assertEqual(update_calls[0][1]["ts"], "444.555")
+        self.assertTrue(any(
+            block.get("type") == "actions"
+            for attachment in update_calls[0][1]["attachments"]
+            for block in attachment.get("blocks", [])
+        ))
+
     def test_notify_failure_dedup(self):
         calls = []
 

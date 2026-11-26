@@ -1076,7 +1076,13 @@ def step_gate_action_blocks(
                 {
                     "type": "button",
                     "action_id": "calib_step_refit",
-                    "text": {"type": "plain_text", "text": "手直ししてやり直し"},
+                    "text": {
+                        "type": "plain_text",
+                        "text": (
+                            "もう一周位置合わせ"
+                            if step_s == "d5_pass" else "手直ししてやり直し"
+                        ),
+                    },
                     "value": value,
                 },
                 {
@@ -1514,6 +1520,12 @@ def notify_awaiting_slack(
     if previous_text and any(marker in previous_text for marker in terminal_markers):
         return True, f"terminal approval post preserved: {key}"
     if previous_text == text:
+        if blocks is not None:
+            # Re-send identical approval content through the action-aware path.
+            # The Slack message may have lost its Block Kit controls.
+            return slack_notify.try_notify_failure(
+                int(run), key, text, blocks=blocks,
+            )
         return True, f"dedup: {key}"
     if isinstance(previous, dict):
         return slack_notify.try_update_failure_message(

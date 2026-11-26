@@ -5,6 +5,7 @@ Uses chat.postMessage and the current file upload API (getUploadURLExternal).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 import urllib.error
@@ -496,6 +497,25 @@ def try_post_hodo_after_merge(
 
 
 #_____________________________________________________________________________
+def _blocks_signature(blocks: list | None) -> str | None:
+    if blocks is None:
+        return None
+    payload = json.dumps(
+        blocks, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:16]
+
+
+#_____________________________________________________________________________
+def _failure_note(text: str, ts: str | None, blocks: list | None) -> dict[str, Any]:
+    note: dict[str, Any] = {"text": text, "ts": ts, "color_layout": 2}
+    signature = _blocks_signature(blocks)
+    if signature is not None:
+        note["blocks_sha"] = signature
+    return note
+
+
+#_____________________________________________________________________________
 def status_color(text):
     """Consistent color bars; labels still carry meaning without color."""
     if any(word in text for word in ("エラー", "失敗", "failed", "FAIL", "ERROR")):
@@ -599,7 +619,30 @@ def notify_failure(
                 state["failures"] = failures
             prev = failures.get(key)
             if isinstance(prev, dict) and prev.get("text") == text:
-                return True, f"dedup: {key}", False
+                requested_signature = _blocks_signature(blocks)
+                if blocks is None or prev.get("blocks_sha") == requested_signature:
+                    return True, f"dedup: {key}", False
+
+                previous_ts = prev.get("ts")
+                if isinstance(previous_ts, str) and previous_ts:
+                    update_payload = {
+                        "channel": cfg["channel_id"],
+                        "ts": previous_ts,
+                        "text": text,
+                    }
+                    update_payload.update(colored_notice(text, blocks))
+                    ok, _body, msg = _api(
+                        "chat.update", cfg["token"], update_payload,
+                    )
+                    if not ok:
+                        return False, msg, False
+                    failures[key] = _failure_note(text, previous_ts, blocks)
+                    state["failures"] = failures
+                    if not save_state(run, state):
+                        return False, "state save failed", False
+                    return True, f"updated failure {key}", False
+                # A message without a saved Slack timestamp cannot be updated.
+                # Fall through and post a fresh copy with the requested controls.
 
             payload = {
                 "channel": cfg["channel_id"],
@@ -615,11 +658,8 @@ def notify_failure(
             if not ok:
                 return False, msg, False
 
-            failures[key] = {
-                "text": text,
-                "ts": body.get("ts") if isinstance(body.get("ts"), str) else None,
-                "color_layout": 2,
-            }
+            message_ts = body.get("ts") if isinstance(body.get("ts"), str) else None
+            failures[key] = _failure_note(text, message_ts, blocks)
             state["thread_ts"] = thread_ts
             state["channel_id"] = cfg["channel_id"]
             if not save_state(run, state):
@@ -682,7 +722,7 @@ def update_failure_message(
             ok, _body, msg = _api("chat.update", cfg["token"], payload)
             if not ok:
                 return False, msg
-            failures[key] = {"text": text, "ts": ts, "color_layout": 2}
+            failures[key] = _failure_note(text, ts, blocks)
             state["failures"] = failures
             if not save_state(run, state):
                 return False, "state save failed"
@@ -749,7 +789,9 @@ def try_update_archived_failure_message(
             if not isinstance(previous, dict) or previous.get("ts") != ts:
                 return True, "Slack message updated; archived local state changed"
             updated = dict(previous)
-            updated.update(text=text, ts=ts, color_layout=2)
+            updated.update(_failure_note(text, ts, blocks))
+            if blocks is None:
+                updated.pop("blocks_sha", None)
             failures[key] = updated
             entry["failures"] = failures
             history[history_index] = entry
