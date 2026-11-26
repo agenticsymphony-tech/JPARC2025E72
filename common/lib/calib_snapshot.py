@@ -131,11 +131,16 @@ def snapshot_run(run, *, folder=None, subject_builder=None, retries=3):
                 labels.append('保留/停止あり')
             if 'unknown' in statuses:
                 labels.append('未確認あり')
-            if statuses & {'awaiting_final_approval', 'finished'}:
-                labels.append('処理完了・最終確認待ち')
-            if any(row.get('status') == 'approved' and '要確認' in row.get('approval', '')
-                   for row in current):
-                labels.append('承認対象差分あり')
+            awaiting_approval = bool(statuses & {'awaiting_final_approval', 'finished'})
+            approval_diff = any(row.get('status') == 'approved' and '要確認' in row.get('approval', '')
+                                for row in current)
+            all_processing_finished = bool(current) and statuses <= {
+                'approved', 'done', 'awaiting_final_approval', 'finished'}
+            if awaiting_approval:
+                labels.append('処理完了・最終確認待ち' if all_processing_finished else '最終確認待ち')
+            if approval_diff:
+                labels.append(('処理完了・承認対象差分あり' if all_processing_finished and not awaiting_approval
+                               else '承認対象差分あり'))
             if labels:
                 label = ' / '.join(labels)
             elif lanes and statuses <= {'approved', 'done'}:
