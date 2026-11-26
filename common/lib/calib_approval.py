@@ -941,7 +941,18 @@ def gate_context(run: int, step: str, index: int, *, lane="") -> str:
         if progress["best_round"] is not None:
             lines.append(f"比較可能な候補の最良幅: {progress['best_width']:.4f}（{hodo_hdphc_rounds.round_label(progress['best_round'])}） / 改善なし {progress['without_improvement']}回")
         if progress["finished"]:
-            following = {"name": "hodo_hdphc_adopt"}
+            if progress["reason"] == "no_improvement":
+                lines.append(
+                    f"安定判定: 比較可能な候補で改善なし {progress['without_improvement']}回。"
+                    "最良値を採用するか、PHCを1回追加して再判定できます。"
+                )
+            else:
+                lines.append(
+                    f"上限 {progress['completed']}回に到達しました。安定条件は未達です。"
+                    "QAを確認し、最良値の採用または追加反復を判断してください。"
+                )
+            if not (isinstance(following, dict) and following.get("name") == "hodo_hdphc"):
+                following = {"name": "hodo_hdphc_adopt"}
     if step == "d5_pass" and (directory / "d5_converged.txt").is_file():
         following = None
     if isinstance(following, dict):
@@ -1033,6 +1044,13 @@ def step_gate_action_blocks(
     step_s = str(step or "?")
     hold_s = str(hold_id or "").strip()
     value = f"{run_s}:{hold_s}" if hold_s else run_s
+    if step_s == "hodo_hdphc":
+        if (opts or {}).get("_hdphc_more_rounds"):
+            proceed_text = "もう1回だけ回して再判定"
+        else:
+            proceed_text = "最良値を採用して次へ"
+    else:
+        proceed_text = "次へ進む"
     blocks = [
         {
             "type": "section",
@@ -1051,7 +1069,7 @@ def step_gate_action_blocks(
                 {
                     "type": "button",
                     "action_id": "calib_step_proceed",
-                    "text": {"type": "plain_text", "text": "次へ進む"},
+                    "text": {"type": "plain_text", "text": proceed_text},
                     "style": "primary",
                     "value": value,
                 },
