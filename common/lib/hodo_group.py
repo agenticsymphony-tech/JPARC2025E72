@@ -103,6 +103,68 @@ def resolve_representative_input(run: int, default_path, config_dir=None):
 
 
 #_____________________________________________________________________________
+def resolve_plan_representative_input(run: int, default_path, plan_steps):
+    """Resolve the Hodo input using the group explicitly named by the plan."""
+    group_configs = set()
+    hodo_steps = {
+        "hodo", "hodo_hdprm", "hodo_t0", "hodo_hdphc",
+        "hodo_hdphc_adopt",
+    }
+    for row in plan_steps or []:
+        if not isinstance(row, dict):
+            continue
+        name = row.get("name")
+        opts = row.get("opts") if isinstance(row.get("opts"), dict) else {}
+        if name in hodo_steps and opts.get("group_config"):
+            group_configs.add(str(opts["group_config"]))
+    if len(group_configs) > 1:
+        raise ValueError(
+            "Hodo plan names multiple group configurations: "
+            + ", ".join(sorted(group_configs))
+        )
+    if group_configs:
+        group_path = Path(next(iter(group_configs))).expanduser()
+        group = load_group(group_path)
+        if group is None:
+            raise ValueError(f"Hodo group configuration has no HODO_GROUP: {group_path}")
+        if int(group["representative_run"]) != int(run):
+            raise ValueError(
+                f"run{int(run):05d} is not representative of Hodo group "
+                f"{group['name']} (representative {group['representative_run']:05d})"
+            )
+        return input_path(group["name"], group["representative_run"]), group
+    return resolve_representative_input(run, default_path)
+
+
+#_____________________________________________________________________________
+def approval_scope(group: dict[str, Any]) -> dict[str, Any]:
+    """Stable Hodo group settings that define the approved calibration scope."""
+    return {
+        "name": str(group["name"]),
+        "representative_run": int(group["representative_run"]),
+        "runs": [int(run) for run in group["runs"]],
+        "calib_particle": str(group["calib_particle"]),
+        "hdphc_iter": int(group["hdphc_iter"]),
+    }
+
+
+#_____________________________________________________________________________
+def qa_metadata(group: dict[str, Any]) -> dict[str, Any]:
+    """Return the group identity attached to every Hodo QA manifest."""
+    scope = approval_scope(group)
+    return {"hodo_group": scope["name"], "hodo_group_scope": scope}
+
+
+#_____________________________________________________________________________
+def hdphc_summary_path(run: int, group: dict[str, Any] | None = None) -> Path:
+    """Return the single authoritative PHC-round summary path."""
+    if group is not None:
+        return group_dir(group["name"]) / "hdphc_rounds" / "summary.txt"
+    return (Path(config.OUTPUT_DIR) / "calib" / f"run{int(run):05d}"
+            / "hdphc_rounds" / "summary.txt")
+
+
+#_____________________________________________________________________________
 def parameter_setup_order(group: dict[str, Any]) -> list[tuple[int, int | None]]:
     """Initialize the representative first, then point members to its params."""
     runs = group["runs"]

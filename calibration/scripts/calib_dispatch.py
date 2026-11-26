@@ -1523,7 +1523,13 @@ def resolve_approval_state(run, expected_subject_sha=None):
                 subject_sha = calib_approval.subject_sha(subject)
             except (OSError, ValueError, TypeError, KeyError):
                 continue
-            if subject_sha == expected_sha:
+            approval = state.get("approval") if isinstance(state.get("approval"), dict) else {}
+            legacy_match = (
+                state.get("status") == calib_approval.STATUS_APPROVED
+                and str(approval.get("subject_sha") or "") == expected_sha
+                and calib_approval.approval_subject_matches(approval, subject)
+            )
+            if subject_sha == expected_sha or legacy_match:
                 matches.append((state, lane))
         if len(matches) == 1:
             return matches[0]

@@ -75,6 +75,16 @@ class BuildSubjectTests(unittest.TestCase):
         if family == "dc":
             meta["bcin"] = bool(bcin)
             meta["all"] = bool(all_chambers)
+            if mode in ("resi", "reso"):
+                from common.lib import dcgeo_scope
+
+                geo_path = next(
+                    (Path(path) for path in (param_paths or [])
+                     if Path(path).name.startswith("DCGeomParam_")),
+                    None,
+                )
+                if geo_path is not None:
+                    meta["dcgeo_scope"] = dcgeo_scope.manifest_scope(geo_path)
         written = []
         for path in param_paths or []:
             path = Path(path)
@@ -135,7 +145,13 @@ class BuildSubjectTests(unittest.TestCase):
         dcdrft = self._write_param(
             "DCDRFT", "DCDriftParam", ext=".root", content=b"drft0",
         )
-        geo = self._write_param("DCGEO", "DCGeomParam", content=b"geo0")
+        geo = self._write_param(
+            "DCGEO", "DCGeomParam",
+            content=(
+                b"1 BLC1a-U1 0.5 0.5 -180 -44 0 0 -180 0.177 15.5 -8.0 0\n"
+                b"2 BLC2a-U1 1.5 1.0 120 -45 0 0 120 0.177 15.5 -8.0 0\n"
+            ),
+        )
         chamber = "BcIn" if bcin else "BcOut"
         root = self.data / f"run00001_{chamber}.root"
         tag = "in" if bcin else "out"
@@ -145,11 +161,19 @@ class BuildSubjectTests(unittest.TestCase):
             "resi": [geo],
             "reso": [geo],
         }
+        geo_resi = (
+            b"1 BLC1a-U1 0.5 0.5 -180 -44 0 0 -180 0.177 15.5 -8.0 0\n"
+            b"2 BLC2a-U1 1.5 1.0 120 -45 0 0 120 0.177 15.5 -8.0 0\n"
+        )
+        geo_final = (
+            b"1 BLC1a-U1 0.5 0.5 -180 -44 0 0 -180 0.177 15.5 -8.0 0\n"
+            b"2 BLC2a-U1 1.5 1.0 120 -45 0 0 120 0.177 15.5 -8.0 0\n"
+        )
         contents = {
             "t0": (b"tdc-final", b"root-t0"),
             "drift": (b"drft-final", b"root-drift"),
-            "resi": (b"geo-resi", b"root-resi"),
-            "reso": (b"geo-final", b"root-final"),
+            "resi": (geo_resi, b"root-resi"),
+            "reso": (geo_final, b"root-final"),
         }
         for i, mode in enumerate(modes or ("t0", "drift", "resi", "reso")):
             param_bytes, root_bytes = contents[mode]
@@ -202,6 +226,26 @@ class BuildSubjectTests(unittest.TestCase):
             m.get("checks_ok") for m in subject["qa_manifests"] if m.get("required")
         ))
 
+    def test_bcout_subject_ignores_blc1_only_dcgeo_change(self):
+        _tdc, _drft, geo, _root = self._seed_dc_chamber(bcin=False)
+        st = {
+            "plan": {
+                "calib_particle": "pion",
+                "steps": [{"name": "dc_chamber", "opts": {}}],
+            },
+            "steps": [],
+        }
+        before = calib_approval.build_subject(1, st)
+        self.assertEqual(before["missing"], [])
+        before_sha = calib_approval.subject_sha(before)
+        geo.write_bytes(
+            b"1 BLC1a-U1 0.5 0.5 -180 -44 0 0 -180 0.177 15.5 -8.0 0.5\n"
+            b"2 BLC2a-U1 1.5 1.0 120 -45 0 0 120 0.177 15.5 -8.0 0\n"
+        )
+        after = calib_approval.build_subject(1, st)
+        self.assertEqual(after["missing"], [])
+        self.assertEqual(before_sha, calib_approval.subject_sha(after))
+
     def test_dcgeo_change_blocks_and_changes_sha(self):
         self._seed_hodo_complete()
         _tdc, _drft, geo, _root = self._seed_dc_chamber(bcin=False)
@@ -218,7 +262,10 @@ class BuildSubjectTests(unittest.TestCase):
         s1 = calib_approval.build_subject(1, st)
         self.assertEqual(s1["missing"], [])
         sha1 = calib_approval.subject_sha(s1)
-        geo.write_bytes(b"v2-changed")
+        geo.write_bytes(
+            b"1 BLC1a-U1 0.5 0.5 -180 -44 0 0 -180 0.177 15.5 -8.0 0\n"
+            b"2 BLC2a-U1 1.5 1.0 120 -45 0 0 120 0.177 15.5 -8.0 0.25\n"
+        )
         s2 = calib_approval.build_subject(1, st)
         self.assertNotEqual(sha1, calib_approval.subject_sha(s2))
         self.assertTrue(any(m.startswith("qa_param:") for m in s2["missing"]))
@@ -252,6 +299,176 @@ class BuildSubjectTests(unittest.TestCase):
         self.assertIn("qa_input:hodo:hdphc", subject["missing"])
         self.assertNotIn("qa_input:hodo:hdprm", subject["missing"])
         self.assertNotIn("qa_input:hodo:t0", subject["missing"])
+
+    def test_group_hodo_subject_uses_merged_input_and_group_summary(self):
+        _hdprm, _hdphc, ordinary_root = self._seed_hodo_complete()
+        from common.lib import hodo_group
+
+        group_config = self.root / "calibration/caliblist/beam_group.yml"
+        group_config.parent.mkdir(parents=True, exist_ok=True)
+        group_config.write_text(
+            "HODO_GROUP:\n"
+            "  runs: [1, 2]\n"
+            "  representative_run: 1\n"
+            "  calib_particle: pion\n"
+            "  hdphc_iter: 10\n",
+            encoding="utf-8",
+        )
+        group = hodo_group.load_group(group_config)
+        group_root = hodo_group.input_path(group["name"], group["representative_run"])
+        group_root.parent.mkdir(parents=True, exist_ok=True)
+        group_root.write_bytes(b"merged hodo input")
+        group_summary = hodo_group.hdphc_summary_path(1, group)
+        group_summary.parent.mkdir(parents=True, exist_ok=True)
+        group_summary.write_text("group rounds\n", encoding="utf-8")
+        (self.out / "calib/run00001/hdphc_rounds/summary.txt").unlink()
+
+        hdphc_manifest = (
+            self.out / "calib/run00001/qa_manifests/h_hdphc.json"
+        )
+        manifest = json.loads(hdphc_manifest.read_text(encoding="utf-8"))
+        manifest["input_token"] = qa_session.input_token(group_root)
+        hdphc_manifest.write_text(
+            json.dumps(manifest) + "\n", encoding="utf-8",
+        )
+        st = {
+            "plan": {
+                "calib_particle": "pion",
+                "steps": [{
+                    "name": "hodo_hdphc_adopt",
+                    "opts": {"group_config": str(group_config)},
+                }],
+            },
+            "steps": [],
+        }
+        legacy_group_qa = calib_approval.build_subject(1, st)
+        self.assertIn("qa_group_scope:hodo:hdphc", legacy_group_qa["missing"])
+
+        manifest["meta"].update(hodo_group.qa_metadata(group))
+        hdphc_manifest.write_text(
+            json.dumps(manifest) + "\n", encoding="utf-8",
+        )
+        subject = calib_approval.build_subject(1, st)
+        self.assertEqual(subject["missing"], [])
+        self.assertEqual(subject["decodes"][0]["path"], str(group_root))
+        self.assertEqual(
+            subject["decodes"][0]["token"], qa_session.input_token(group_root),
+        )
+        self.assertEqual(subject["hodo_group_scope"], hodo_group.approval_scope(group))
+        self.assertEqual(
+            subject["hodo_group_scope"],
+            {
+                "name": "beam_group",
+                "representative_run": 1,
+                "runs": [1, 2],
+                "calib_particle": "pion",
+                "hdphc_iter": 10,
+            },
+        )
+        self.assertIsNotNone(subject["hdphc_summary_sha"])
+        self.assertNotEqual(ordinary_root, group_root)
+
+        original_sha = calib_approval.subject_sha(subject)
+        group_config.write_text(
+            "HODO_GROUP:\n"
+            "  runs: [1, 3]\n"
+            "  representative_run: 1\n"
+            "  calib_particle: pion\n"
+            "  hdphc_iter: 10\n",
+            encoding="utf-8",
+        )
+        changed_members = calib_approval.build_subject(1, st)
+        self.assertNotEqual(original_sha, calib_approval.subject_sha(changed_members))
+        self.assertIn("qa_group_scope:hodo:hdphc", changed_members["missing"])
+
+        import shutil
+        renamed_config = group_config.with_name("renamed_group.yml")
+        renamed_config.write_text(
+            "HODO_GROUP:\n"
+            "  runs: [1, 2]\n"
+            "  representative_run: 1\n"
+            "  calib_particle: pion\n"
+            "  hdphc_iter: 10\n",
+            encoding="utf-8",
+        )
+        renamed_group_root = hodo_group.input_path("renamed_group", 1)
+        renamed_group_root.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(group_root, renamed_group_root)
+        renamed_summary = hodo_group.hdphc_summary_path(1, hodo_group.load_group(renamed_config))
+        renamed_summary.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(group_summary, renamed_summary)
+        st["plan"]["steps"][0]["opts"]["group_config"] = str(renamed_config)
+        renamed_subject = calib_approval.build_subject(1, st)
+        self.assertEqual(
+            renamed_subject["decodes"][0]["token"], subject["decodes"][0]["token"],
+        )
+        self.assertNotEqual(original_sha, calib_approval.subject_sha(renamed_subject))
+        self.assertEqual(renamed_subject["hodo_group_scope"]["name"], "renamed_group")
+        self.assertIn("qa_group_scope:hodo:hdphc", renamed_subject["missing"])
+
+        st["plan"]["steps"][0]["opts"]["group_config"] = str(group_config)
+        group_config.write_text(
+            "HODO_GROUP:\n"
+            "  runs: [1, 2]\n"
+            "  representative_run: 2\n"
+            "  calib_particle: pion\n"
+            "  hdphc_iter: 10\n",
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "not representative"):
+            calib_approval.build_subject(1, st)
+
+    def test_legacy_d5_approval_requires_verified_subject_body(self):
+        current = {"families": ["d5"], "params": [{"key": "DCGEO", "sha": "current"}]}
+        legacy = dict(
+            current,
+            hdphc_summary_sha="old-summary",
+            hdphc_param_sha="old-hdphc",
+            hdprm_param_sha="old-hdprm",
+        )
+        pinned = calib_approval.subject_sha(legacy)
+        approval = {"subject_sha": pinned, "subject": legacy}
+        self.assertTrue(calib_approval.approval_subject_matches(approval, current))
+        self.assertFalse(
+            calib_approval.approval_subject_matches({"subject_sha": pinned}, current)
+        )
+        tampered = dict(legacy, params=[{"key": "DCGEO", "sha": "tampered"}])
+        self.assertFalse(calib_approval.approval_subject_matches(
+            {"subject_sha": pinned, "subject": tampered}, current,
+        ))
+
+    def test_hodo_group_scope_change_does_not_legacy_match(self):
+        old = {
+            "families": ["hodo"],
+            "hodo_group_scope": {"name": "group_a", "representative_run": 1, "runs": [1, 2]},
+            "hdphc_param_sha": "same",
+        }
+        changed = dict(
+            old,
+            hodo_group_scope={"name": "group_a", "representative_run": 1, "runs": [1, 3]},
+        )
+        approval = {"subject_sha": calib_approval.subject_sha(old), "subject": old}
+        self.assertFalse(calib_approval.approval_subject_matches(approval, changed))
+
+    def test_hdphc_only_subject_keeps_decode_dependency(self):
+        _hdprm, _hdphc, hodo = self._seed_hodo_complete()
+        st = {
+            "plan": {
+                "calib_particle": "pion",
+                "steps": [{"name": "hodo_hdphc_adopt", "opts": {}}],
+            },
+            "steps": [],
+        }
+        subject = calib_approval.build_subject(1, st)
+        self.assertEqual(subject["missing"], [])
+        self.assertEqual(subject["decodes"][0]["path"], str(hodo))
+        self.assertIn("Hodo", {row["key"] for row in subject["decodes"]})
+        self.assertEqual(subject["qa_final"], [{
+            "family": "hodo", "mode": "hdphc", "chamber": "",
+        }])
+        hodo.write_bytes(b"changed after fit")
+        changed = calib_approval.build_subject(1, st)
+        self.assertIn("qa_input:hodo:hdphc", changed["missing"])
 
     def test_time_ordered_hodo_approvable(self):
         self._seed_hodo_complete()

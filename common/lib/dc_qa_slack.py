@@ -160,6 +160,12 @@ def try_post_after_dcprm(
             return False, f"QA seal skipped (verify failed): {msg}"
         paths = [Path(p) for p in session["expected"]]
         sealed = qa_session.seal_outputs(session, paths)
+        if mode in ("resi", "reso"):
+            from . import dcgeo_scope
+
+            session.setdefault("meta", {})["dcgeo_scope"] = (
+                dcgeo_scope.manifest_scope(param_path(run, mode, kaon=kaon))
+            )
         qa_session.attach_params(
             session, [param_path(run, mode, kaon=kaon)], role="written",
         )

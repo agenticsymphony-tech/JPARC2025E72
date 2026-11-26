@@ -391,6 +391,21 @@ def _latest_qa_manifests(
                     for p in (data.get("params_written") or [])
                     if isinstance(p, dict)
                 ]
+                dcgeo_scope = meta.get("dcgeo_scope")
+                if family == "dc" and mode in ("resi", "reso"):
+                    scope_chamber = {"bcin": "BcIn", "bcout": "BcOut"}.get(chamber)
+                    scoped_rows = (dcgeo_scope or {}).get("chambers", {})
+                    dcgeo_scope = (
+                        {"schema": dcgeo_scope.get("schema"),
+                         "chamber": scoped_rows.get(scope_chamber)}
+                        if scope_chamber and scoped_rows.get(scope_chamber)
+                        else None
+                    )
+                    if dcgeo_scope is not None:
+                        for param_rows_for_scope in (param_rows, written_rows):
+                            for param_row in param_rows_for_scope:
+                                if str(param_row.get("name") or "").startswith("DCGeomParam_"):
+                                    param_row["sha"] = dcgeo_scope["chamber"]["sha256"]
                 by_key[key] = {
                     "family": family,
                     "mode": mode,
@@ -406,6 +421,9 @@ def _latest_qa_manifests(
                     ],
                     "param_shas": param_rows,
                     "params_written": written_rows,
+                    "hodo_group": meta.get("hodo_group"),
+                    "hodo_group_scope": meta.get("hodo_group_scope"),
+                    "dcgeo_scope": dcgeo_scope,
                 }
     req = set(required_keys or ())
     rows: list[dict[str, Any]] = []
@@ -429,6 +447,7 @@ def _qa_correspondence_missing(
     decodes: list[dict[str, Any]],
     *,
     final_keys: set[tuple[str, str, str]] | None = None,
+    hodo_group_scope: dict[str, Any] | None = None,
 ) -> list[str]:
     """Sealed for all required rows; token/param vs current only for final rows."""
     missing: list[str] = []
@@ -488,6 +507,13 @@ def _qa_correspondence_missing(
             missing.append(f"qa_input:{label}")
             row["checks_ok"] = False
             continue
+        if family == "hodo" and hodo_group_scope is not None:
+            meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
+            if (meta.get("hodo_group") != hodo_group_scope["name"]
+                    or meta.get("hodo_group_scope") != hodo_group_scope):
+                missing.append(f"qa_group_scope:{label}")
+                row["checks_ok"] = False
+                continue
         snaps = _param_snapshots_from_manifest(data)
         if not snaps:
             missing.append(f"qa_param:{label}")
@@ -496,6 +522,23 @@ def _qa_correspondence_missing(
         param_bad = False
         for name, snap in snaps.items():
             cur = param_by_name.get(name)
+            if (
+                family == "dc" and mode in ("resi", "reso")
+                and name.startswith("DCGeomParam_") and cur is not None
+                and cur.get("scope") is not None
+            ):
+                scope = cur["scope"]
+                meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
+                observed = (meta.get("dcgeo_scope", {}).get("chambers", {})
+                            .get(scope["chamber"]))
+                if observed != {
+                    "row_count": scope["row_count"],
+                    "sha256": scope["sha256"],
+                }:
+                    missing.append(f"qa_param:{label}:{name}")
+                    param_bad = True
+                    break
+                continue
             if cur is None or cur.get("sha") != snap.get("sha"):
                 missing.append(f"qa_param:{label}:{name}")
                 param_bad = True
@@ -522,6 +565,8 @@ def build_subject(run: int, st: dict[str, Any]) -> dict[str, Any]:
     decodes: list[dict[str, Any]] = []
     missing: list[str] = list(plan_coverage_gaps(st))
 
+    hodo_group_config = None
+    hodo_group_scope = None
     if "hodo" in families:
         if "t0" in req_modes or "hdprm" in req_modes:
             entry = _param_entry(run_i, "HDPRM", "HodoParam", suffix, key="HDPRM")
@@ -533,7 +578,15 @@ def build_subject(run: int, st: dict[str, Any]) -> dict[str, Any]:
             params.append(entry)
             if entry["missing"]:
                 missing.append(f"param:{entry['key']}")
-        hodo_root = Path(config.DATA_DIR) / f"{run_tag}_Hodo.root"
+        from . import hodo_group
+
+        default_hodo_root = Path(config.DATA_DIR) / f"{run_tag}_Hodo.root"
+        plan = st.get("plan") if isinstance(st.get("plan"), dict) else {}
+        hodo_root, hodo_group_config = hodo_group.resolve_plan_representative_input(
+            run_i, default_hodo_root, plan.get("steps") or [],
+        )
+        if hodo_group_config is not None:
+            hodo_group_scope = hodo_group.approval_scope(hodo_group_config)
         dec = _decode_entry(hodo_root, "Hodo")
         decodes.append(dec)
         if dec["missing"]:
@@ -554,6 +607,12 @@ def build_subject(run: int, st: dict[str, Any]) -> dict[str, Any]:
                 missing.append(f"param:{entry['key']}")
         if "resi" in req_modes or "reso" in req_modes:
             entry = _param_entry(run_i, "DCGEO", "DCGeomParam", suffix, key="DCGEO")
+            if not entry["missing"] and "d5" not in families:
+                from . import dcgeo_scope
+
+                chamber = "BcIn" if "bcin" in _dc_chambers_from_plan(st) else "BcOut"
+                entry["scope"] = dcgeo_scope.for_chamber(entry["path"], chamber)
+                entry["sha"] = entry["scope"]["sha256"]
             params.append(entry)
             if entry["missing"]:
                 missing.append(f"param:{entry['key']}")
@@ -567,6 +626,10 @@ def build_subject(run: int, st: dict[str, Any]) -> dict[str, Any]:
 
     if "d5" in families:
         geo = _param_entry(run_i, "DCGEO", "DCGeomParam", suffix, key="DCGEO")
+        existing_geo = next((row for row in params if row.get("key") == "DCGEO"), None)
+        if existing_geo is not None and "scope" in existing_geo:
+            existing_geo["sha"] = geo["sha"]
+            existing_geo.pop("scope", None)
         if not any(p.get("key") == "DCGEO" for p in params):
             params.append(geo)
             if geo["missing"]:
@@ -584,9 +647,8 @@ def build_subject(run: int, st: dict[str, Any]) -> dict[str, Any]:
             if dec["missing"]:
                 missing.append(f"decode:{key}")
 
-    summary = (
-        Path(config.OUTPUT_DIR) / "calib" / run_tag / "hdphc_rounds" / "summary.txt"
-    )
+    from . import hodo_group
+    summary = hodo_group.hdphc_summary_path(run_i, hodo_group_config)
     hdphc_summary_sha = (
         qa_session.file_sha256(summary) if summary.is_file() else None
     )
@@ -600,7 +662,7 @@ def build_subject(run: int, st: dict[str, Any]) -> dict[str, Any]:
     missing.extend(
         _qa_correspondence_missing(
             run_i, particle, qa_manifests, params, decodes,
-            final_keys=fin_keys,
+            final_keys=fin_keys, hodo_group_scope=hodo_group_scope,
         )
     )
 
@@ -634,11 +696,17 @@ def build_subject(run: int, st: dict[str, Any]) -> dict[str, Any]:
             for f, m, c in sorted(fin_keys)
         ],
         "missing": missing,
-        "hdphc_summary_sha": hdphc_summary_sha,
-        # Flat aliases kept for older readers / journal diffs.
-        "hdphc_param_sha": _param_sha(run_i, "HDPHC", "HodoPHCParam", suffix),
-        "hdprm_param_sha": _param_sha(run_i, "HDPRM", "HodoParam", suffix),
     }
+    if hodo_group_scope is not None:
+        subject["hodo_group_scope"] = hodo_group_scope
+    if "hodo" in families:
+        subject["hdphc_summary_sha"] = hdphc_summary_sha
+        subject["hdphc_param_sha"] = _param_sha(
+            run_i, "HDPHC", "HodoPHCParam", suffix,
+        )
+        subject["hdprm_param_sha"] = _param_sha(
+            run_i, "HDPRM", "HodoParam", suffix,
+        )
     return subject
 
 
@@ -652,6 +720,34 @@ def subject_missing(subject: dict[str, Any]) -> list[str]:
 def subject_sha(subject: dict[str, Any]) -> str:
     blob = json.dumps(subject, sort_keys=True, separators=(",", ":"))
     return qa_session.sha256_hex(blob, n=16)
+
+
+#_____________________________________________________________________________
+def _approval_comparison_subject(subject: dict[str, Any]) -> dict[str, Any]:
+    """Drop legacy Hodo aliases only when Hodo is outside the approved scope."""
+    result = dict(subject)
+    if "hodo" not in set(result.get("families") or []):
+        for key in (
+            "hdphc_summary_sha", "hdphc_param_sha", "hdprm_param_sha",
+        ):
+            result.pop(key, None)
+    return result
+
+
+#_____________________________________________________________________________
+def approval_subject_matches(
+    approval: dict[str, Any], current_subject: dict[str, Any],
+) -> bool:
+    """Match current or integrity-verified legacy approval content."""
+    pinned = str(approval.get("subject_sha") or "")
+    if not pinned:
+        return False
+    if pinned == subject_sha(current_subject):
+        return True
+    saved = approval.get("subject")
+    if not isinstance(saved, dict) or subject_sha(saved) != pinned:
+        return False
+    return _approval_comparison_subject(saved) == _approval_comparison_subject(current_subject)
 
 
 #_____________________________________________________________________________
@@ -686,9 +782,8 @@ def reconcile_stale_approval(run: int) -> bool:
     if effective_status(st) != STATUS_APPROVED:
         return False
     approval = st.get("approval") if isinstance(st.get("approval"), dict) else {}
-    pinned = str(approval.get("subject_sha") or "")
-    current = subject_sha(build_subject(int(run), st))
-    if pinned and pinned == current:
+    current_subject = build_subject(int(run), st)
+    if approval_subject_matches(approval, current_subject):
         return False
     return invalidate_approval(int(run), "subject_sha_changed")
 

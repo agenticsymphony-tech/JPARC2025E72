@@ -61,8 +61,11 @@ def _entry(run, path, subject_builder):
             result['parameters'] = [{key: row.get(key) for key in ('key', 'path', 'sha', 'missing')} for row in first.get('params', [])]
             if status == 'approved':
                 approval = state.get('approval') or {}
-                pinned = approval.get('subject_sha') if isinstance(approval, dict) else None
-                if not pinned or pinned != first_sha:
+                approval_matches = (
+                    isinstance(approval, dict)
+                    and calib_approval.approval_subject_matches(approval, first)
+                )
+                if not approval_matches:
                     result['approval'] = '版不一致・要確認'
                     result['label'] = '承認記録あり（版不一致）'
                 elif (result['missing'] or first.get('unverified') or first.get('open_channel_flags')

@@ -209,8 +209,11 @@ def fit_and_update(run, suffix, args, mode, bin_suffix):
         "ftof": bool(args.ftof),
         "qa_kind": "post_adopt" if qa_only else "fit",
     }
-    if getattr(args, "group_name", None):
-        meta["hodo_group"] = args.group_name
+    group = getattr(args, "hodo_group", None)
+    if group is not None:
+        from common.lib import hodo_group
+
+        meta.update(hodo_group.qa_metadata(group))
     meta.update(hodo_selection.metadata(run, suffix))
     if mode == "hdphc":
         meta.update(phc_round_metadata(run, args))
@@ -313,7 +316,8 @@ def do_t0(run, suffix, args):
             "mode": "t0",
             "particle": "kaon" if args.kaon else "pion",
             "ftof": False,
-            **({"hodo_group": args.group_name} if getattr(args, "group_name", None) else {}),
+            **(hodo_group.qa_metadata(args.hodo_group)
+               if getattr(args, "hodo_group", None) is not None else {}),
         },
     )
     qa_session.attach_params(
@@ -377,6 +381,7 @@ PER_RUN = {"hdprm": do_hdprm, "t0": do_t0, "hdphc": do_hdphc}
 #_____________________________________________________________________________
 def configure_group_input(args):
     """Use the stable merged ROOT when a single representative run is selected."""
+    args.hodo_group = None
     if args.input_root is None and args.group_name:
         runner.fail("--group-name requires --input-root")
     if args.input_root is None and args.mode != "htof" and len(args.runs) == 1:
@@ -401,6 +406,7 @@ def configure_group_input(args):
                 f"group input requires representative run {group['representative_run']}, "
                 f"got {args.runs[0]}"
             )
+        args.hodo_group = group
         try:
             created_params = hodo_group.prepare_group_user_params(group)
         except (OSError, TypeError, ValueError) as error:
