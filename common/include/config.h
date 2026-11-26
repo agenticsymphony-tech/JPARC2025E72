@@ -156,7 +156,7 @@ public:
     Double_t phc_de_range_min = 0.0;
     Double_t phc_de_range_max = 5.0;
     std::unordered_map<std::string, Double_t> phc_de_range_ratio{
-        { "bht", 0.001 },
+        { "bht", 0.0005 },
         {  "t0", 0.01 },
         { "bh2", 0.001 },
         { "htof", 0.01 },
