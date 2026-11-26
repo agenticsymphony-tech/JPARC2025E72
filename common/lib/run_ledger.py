@@ -468,15 +468,31 @@ def sheet_row(record):
     if snapshot.get('parent'):
         states['parent'] = snapshot['parent']
     fields = record['fields']
-    def end_time_label(start, end):
-        start_match = re.fullmatch(r'(\d{1,2}):(\d{2})(?::(\d{2}))?', str(start).strip())
-        end_match = re.fullmatch(r'(\d{1,2}):(\d{2})(?::(\d{2}))?', str(end).strip())
-        if start_match and end_match:
-            start_seconds = int(start_match[1])*3600 + int(start_match[2])*60 + int(start_match[3] or 0)
-            end_seconds = int(end_match[1])*3600 + int(end_match[2])*60 + int(end_match[3] or 0)
-            if end_seconds < start_seconds:
-                return f'翌日 {end}'
-        return end
+    def clock_seconds(value):
+        match = re.fullmatch(r'(\d{1,2}):(\d{2})(?::(\d{2}))?', str(value).strip())
+        if not match:
+            return None
+        return int(match[1])*3600 + int(match[2])*60 + int(match[3] or 0)
+
+    def timestamp_label(date_value, time_value, day_offset=0):
+        date_text = str(date_value).strip()
+        parsed_date = None
+        for date_format in ('%Y/%m/%d', '%Y-%m-%d', '%Y.%m.%d'):
+            try:
+                parsed_date = datetime.strptime(date_text, date_format).date()
+                break
+            except ValueError:
+                continue
+        if parsed_date is None:
+            return f'{date_text} {time_value}（終了日要確認）' if day_offset else f'{date_text} {time_value}'.strip()
+        if day_offset:
+            from datetime import timedelta
+            parsed_date += timedelta(days=day_offset)
+        return f'{parsed_date.isoformat()} {time_value}'
+
+    day_offset = int(clock_seconds(fields['start']) is not None
+                     and clock_seconds(fields['end']) is not None
+                     and clock_seconds(fields['end']) < clock_seconds(fields['start']))
 
     presence_labels = {'present': '現在', 'stale': '前回取得', 'absent': '履歴・元表に不在'}
     source_rows = [f"{source} [{presence_labels.get(observation['presence'], '未確認')}]: {item['url']} ({item['run_cell']})"
@@ -489,8 +505,10 @@ def sheet_row(record):
                                   '自動処理完了（承認不要）'):
             calibration_label = f"未完了（Hodoグループ: {hodo_group.get('status', '状態未確認')}）"
     result.update({'run_key': record['run_key'], 'run番号': str(record['run']), '元情報': record['source_status'],
-                   '日付': fields['date'], '開始': fields['start'],
-                   '終了': end_time_label(fields['start'], fields['end']), '所要時間': fields['duration'],
+                   '日付': fields['date'],
+                   '開始': timestamp_label(fields['date'], fields['start']),
+                   '終了': timestamp_label(fields['date'], fields['end'], day_offset),
+                   '所要時間': fields['duration'],
                    'タイトル': fields['title'], '粒子': fields['particle'], '運動量(原文)': fields['momentum'],
                    '元シートメモ': fields['source_memo'], '較正状態': calibration_label, '解析状態': '未連携',
                    '承認照合': '; '.join(f"{lane}: {state.get('approval', '未確認')}" for lane, state in states.items()),
