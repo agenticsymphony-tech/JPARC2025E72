@@ -510,9 +510,16 @@ def sheet_row(record):
     calibration_label = snapshot['label']
     hodo_group = record.get('hodo_group')
     if hodo_group and hodo_group.get('raw_status') not in ('approved', 'done'):
+        group_status = hodo_group.get('raw_status')
+        group_summary = ('Hodo最終確認待ち' if group_status in ('awaiting_final_approval', 'finished') else
+                         'Hodo実行中' if group_status == 'running' else
+                         'Hodo保留/停止' if group_status in ('held', 'stopped') else
+                         'Hodo未実行' if group_status in ('pending', 'queued') else 'Hodo要確認')
         if calibration_label in ('較正完了', '工程別の記録あり', '対象範囲の承認済み',
                                   '自動処理完了（承認不要）'):
-            calibration_label = f"処理完了・Hodo最終確認待ち（{hodo_group.get('status', '状態未確認')}）"
+            calibration_label = f"処理完了・{group_summary}"
+        elif group_summary not in calibration_label:
+            calibration_label += f" / {group_summary}"
     result.update({'run_key': record['run_key'], 'run番号': str(record['run']), '元情報': record['source_status'],
                    '開始': timestamp_label(fields['date'], fields['start']),
                    '終了': timestamp_label(fields['date'], fields['end'], day_offset),
