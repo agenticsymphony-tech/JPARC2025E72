@@ -1175,6 +1175,8 @@ def sync_hodo_group_status(run, payload, status, exit_code=None):
         "stage": stage,
         "step": step,
         "error": None if status != "failed" else (payload or {}).get("error"),
+        "approval": ((payload or {}).get("approval")
+                     if status == "approved" else None),
     }
     if exit_code is not None:
         update["exit_code"] = int(exit_code)
