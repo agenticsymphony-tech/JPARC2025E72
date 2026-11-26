@@ -18,8 +18,8 @@ import yaml
 from . import calib_snapshot, config
 from .calib_state_io import write_json
 
-MACHINE_HEADERS = ['run_key', 'run番号', '元情報', '日付', '開始', '終了', '所要時間', 'タイトル',
-                   '粒子', '運動量(原文)', '元シートメモ', '較正状態', 'Hodo', 'BcIn', 'BcOut', 'D5',
+MACHINE_HEADERS = ['run_key', 'run番号', '元情報', '開始', '終了', '所要時間', '粒子', '運動量(原文)', 'タイトル',
+                   '元シートメモ', '較正状態', 'Hodo', 'BcIn', 'BcOut', 'D5',
                    '解析状態', '承認照合', '対象版', '前回成功', 'ローカル最終確認', '元情報最終成功', '出典', '要確認', '用途', '分類根拠', 'ローカル最終試行', '工程別最終確認', 'Hodoグループ', '較正完了記録']
 OPTIONAL_HEADERS = ['用途', '分類根拠', 'ローカル最終試行', '工程別最終確認', 'Hodoグループ', '較正完了記録']
 HUMAN_HEADERS = ['メモ', 'タグ']
@@ -505,7 +505,6 @@ def sheet_row(record):
                                   '自動処理完了（承認不要）'):
             calibration_label = f"未完了（Hodoグループ: {hodo_group.get('status', '状態未確認')}）"
     result.update({'run_key': record['run_key'], 'run番号': str(record['run']), '元情報': record['source_status'],
-                   '日付': fields['date'],
                    '開始': timestamp_label(fields['date'], fields['start']),
                    '終了': timestamp_label(fields['date'], fields['end'], day_offset),
                    '所要時間': fields['duration'],

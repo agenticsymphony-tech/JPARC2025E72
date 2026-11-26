@@ -75,7 +75,9 @@ def apply_style(client, title):
                 for index in reversed(range(len(existing))) if owned(existing[index])]
     requests += [{'addConditionalFormatRule': {'rule': rule, 'index': index}}
                  for index, rule in enumerate(desired)]
-    for header, width in [('run番号', 95), ('タイトル', 560), *((header, 185) for header in STATUS_COLUMNS), *((header, 220) for header in GROUP_COLUMNS)]:
+    for header, width in [('run番号', 95), ('開始', 175), ('終了', 175), ('所要時間', 95),
+                         ('粒子', 90), ('運動量(原文)', 125), ('タイトル', 560),
+                         *((header, 185) for header in STATUS_COLUMNS), *((header, 220) for header in GROUP_COLUMNS)]:
         column = headers.index(header)
         requests += [
             {'updateDimensionProperties': {

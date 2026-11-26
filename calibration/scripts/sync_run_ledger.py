@@ -22,7 +22,7 @@ def main(argv=None):
     parser.add_argument('--local-only', action='store_true', help='Fetch sources and export locally, without Google authentication')
     parser.add_argument('--tab', help='Override destination tab; use a test tab for the first write')
     parser.add_argument('--runs', help='Comma-separated runs or ranges, e.g. 2489,2977-2978')
-    parser.add_argument('--layout-only', action='store_true', help='Move date/time columns next to the run identifiers and Hodo group next to Hodo')
+    parser.add_argument('--layout-only', action='store_true', help='Remove the separate date column and arrange run datetimes and Hodo group columns')
     args = parser.parse_args(argv)
     if args.write and args.local_only:
         parser.error('--write and --local-only are mutually exclusive')
@@ -72,7 +72,8 @@ def main(argv=None):
             write_json(cache/'plan.json', {key: value for key, value in plan.items() if key != 'records'})
             layout = ', '.join(f"{move['name']} after {move['after']}"
                                for move in plan.get('column_moves', []))
-            print(f"{'WRITE' if args.write else 'DRY RUN'} tab={title}: row updates=0; layout move: {layout or 'none'}")
+            removals = ', '.join(plan.get('delete_columns', [])) or 'none'
+            print(f"{'WRITE' if args.write else 'DRY RUN'} tab={title}: row updates=0; remove columns: {removals}; layout move: {layout or 'none'}")
             if not args.write:
                 return 0
             properties = tabs[0]
@@ -119,7 +120,9 @@ def main(argv=None):
             plan = plan_updates(grid, records, title)
             write_json(cache/'plan.json', {key: value for key, value in plan.items() if key != 'records'})
             layout = ', '.join(f"{move['name']} after {move['after']}" for move in plan.get('column_moves', []))
-            layout_note = f'; layout move: {layout}' if layout else ''
+            removals = ', '.join(plan.get('delete_columns', []))
+            layout_note = (f'; remove columns: {removals}' if removals else '')
+            layout_note += f'; layout move: {layout}' if layout else ''
             print(f"{'WRITE' if args.write else 'DRY RUN'} tab={title}: new {plan['inserted']}, changed {plan['changed']}; human columns preserved{layout_note}")
             if not args.write:
                 return 2 if ledger['source_errors'] else 0

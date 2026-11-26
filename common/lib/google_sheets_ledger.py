@@ -16,7 +16,7 @@ PROTECTED_SOURCE_HASHES = {
     'a997e6c3361d1df098d1b3676d8eec318a6b41cbd2bf0ae062ec4da78d5a1f38',
 }
 
-HEADERS = ['run_key', 'run番号', '粒子', '運動量(原文)', '日付', '開始', '終了', '所要時間',
+HEADERS = ['run_key', 'run番号', '開始', '終了', '所要時間', '粒子', '運動量(原文)',
            'タイトル', *HUMAN_HEADERS, '較正状態', 'Hodo', 'Hodoグループ', 'BcIn', 'BcOut', 'D5',
            '較正完了記録', '解析状態']
 HEADERS += [name for name in MACHINE_HEADERS if name not in HEADERS]
@@ -82,15 +82,17 @@ def plan_updates(grid, records, title):
             headers.append(header)
             column = column_name(len(headers)-1)
             updates.append({'range': f'{quoted_tab(title)}!{column}1:{column}1', 'values': [[header]]})
+    delete_columns = [name for name in ('日付',) if name in headers]
     column_moves = []
     planned_headers = list(headers)
+    for name in delete_columns:
+        planned_headers.remove(name)
     for name, anchor in [
-        ('粒子', 'run番号'),
-        ('運動量(原文)', '粒子'),
-        ('日付', '運動量(原文)'),
-        ('開始', '日付'),
+        ('開始', 'run番号'),
         ('終了', '開始'),
         ('所要時間', '終了'),
+        ('粒子', '所要時間'),
+        ('運動量(原文)', '粒子'),
         ('較正完了記録', 'D5'),
         ('Hodoグループ', 'Hodo'),
     ]:
@@ -142,8 +144,8 @@ def plan_updates(grid, records, title):
             updates.append({'range': f'{quoted_tab(title)}!{column_name(group[0][0])}{number}:{column_name(group[-1][0])}{number}',
                             'values': [[value for _, value in group]]})
     return {'before': structure_token(table), 'updates': updates, 'inserted': inserted, 'changed': changed,
-            'required_rows': last_row, 'required_columns': len(headers), 'column_moves': column_moves,
-            'records': records}
+            'required_rows': last_row, 'required_columns': len(planned_headers),
+            'delete_columns': delete_columns, 'column_moves': column_moves, 'records': records}
 
 
 #_____________________________________________________________________________
@@ -318,6 +320,19 @@ class SheetsClient:
         table = read_table(self.read(title))
         if table['headers'] != headers:
             raise RuntimeError('Sheet header changed; no run values updated')
+        for name in plan.get('delete_columns', []):
+            if name not in headers:
+                continue
+            source_index = headers.index(name)
+            expected_headers = list(headers)
+            expected_headers.pop(source_index)
+            self.request('POST', ':batchUpdate', {'requests': [{'deleteDimension': {
+                'range': {'sheetId': sheet_id, 'dimension': 'COLUMNS',
+                          'startIndex': source_index, 'endIndex': source_index+1}}}]})
+            table = read_table(self.read(title))
+            if table['headers'] != expected_headers:
+                raise RuntimeError(f"{name} column removal was not confirmed; retry sync")
+            headers = expected_headers
         for move in plan.get('column_moves', []):
             name, anchor = move['name'], move['after']
             if name not in headers or anchor not in headers:
