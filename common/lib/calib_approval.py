@@ -406,7 +406,7 @@ def _latest_qa_manifests(
                             for param_row in param_rows_for_scope:
                                 if str(param_row.get("name") or "").startswith("DCGeomParam_"):
                                     param_row["sha"] = dcgeo_scope["chamber"]["sha256"]
-                by_key[key] = {
+                row = {
                     "family": family,
                     "mode": mode,
                     "chamber": chamber,
@@ -421,10 +421,14 @@ def _latest_qa_manifests(
                     ],
                     "param_shas": param_rows,
                     "params_written": written_rows,
-                    "hodo_group": meta.get("hodo_group"),
-                    "hodo_group_scope": meta.get("hodo_group_scope"),
-                    "dcgeo_scope": dcgeo_scope,
                 }
+                if meta.get("hodo_group") is not None:
+                    row["hodo_group"] = meta["hodo_group"]
+                if meta.get("hodo_group_scope") is not None:
+                    row["hodo_group_scope"] = meta["hodo_group_scope"]
+                if dcgeo_scope is not None:
+                    row["dcgeo_scope"] = dcgeo_scope
+                by_key[key] = row
     req = set(required_keys or ())
     rows: list[dict[str, Any]] = []
     for key in sorted(by_key):
