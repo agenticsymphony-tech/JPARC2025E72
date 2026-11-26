@@ -649,7 +649,14 @@ class BuildSubjectTests(unittest.TestCase):
             for m in subject["qa_manifests"]
         }
         self.assertEqual(by_key.get(("t0", "bcout")), "out_t0")
-        self.assertEqual(by_key.get(("reso", "all")), "all_reso")
+        self.assertNotIn(("reso", "all"), by_key)
+        available, _missing = calib_approval._latest_qa_manifests(
+            1, "pion", {"dc"},
+        )
+        self.assertTrue(any(
+            row["mode"] == "reso" and row["chamber"] == "all"
+            and row["exec_id"] == "all_reso" for row in available
+        ))
         self.assertIn("qa_manifest:dc:t0:bcin", subject["missing"])
         # --all does not satisfy per-chamber reso requirement.
         self.assertIn("qa_manifest:dc:reso:bcout", subject["missing"])

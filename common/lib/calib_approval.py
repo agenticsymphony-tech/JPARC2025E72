@@ -662,6 +662,7 @@ def build_subject(run: int, st: dict[str, Any]) -> dict[str, Any]:
     qa_manifests, qa_missing = _latest_qa_manifests(
         run_i, particle, families, required_keys=req_keys,
     )
+    qa_manifests = [row for row in qa_manifests if row.get("required") is True]
     missing.extend(qa_missing)
     missing.extend(
         _qa_correspondence_missing(
@@ -728,8 +729,14 @@ def subject_sha(subject: dict[str, Any]) -> str:
 
 #_____________________________________________________________________________
 def _approval_comparison_subject(subject: dict[str, Any]) -> dict[str, Any]:
-    """Drop legacy Hodo aliases only when Hodo is outside the approved scope."""
+    """Normalize legacy metadata outside the explicit approval scope."""
     result = dict(subject)
+    rows = result.get("qa_manifests")
+    if isinstance(rows, list):
+        result["qa_manifests"] = [
+            row for row in rows
+            if not (isinstance(row, dict) and row.get("required") is False)
+        ]
     if "hodo" not in set(result.get("families") or []):
         for key in (
             "hdphc_summary_sha", "hdphc_param_sha", "hdprm_param_sha",
