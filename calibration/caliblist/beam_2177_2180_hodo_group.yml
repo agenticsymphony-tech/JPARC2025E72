@@ -15,7 +15,7 @@ DEFAULT:
   d5: true
   local: true
   force: false
-  auto: false
+  auto: true
   dry_run: false
 
 RUN:
