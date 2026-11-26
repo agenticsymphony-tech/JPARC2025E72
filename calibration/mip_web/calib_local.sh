@@ -1,6 +1,11 @@
 #!/bin/bash
 # WSL launcher for Hodoscope calibration review (ADC and T0): ~/calib.sh [RUN] [--kaon].
 set -euo pipefail
+calib_node="${CALIB_NODE:-cw08.cc.kek.jp}"
+if [[ ! "$calib_node" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
+  echo 'CALIB_NODE must be a hostname' >&2
+  exit 1
+fi
 run=""
 particle_arg=""
 if [ "$#" -gt 0 ] && [[ "$1" =~ ^[0-9]{1,5}$ ]]; then
@@ -24,7 +29,7 @@ if [ -n "$run" ]; then url="${url}?run=${run}"; fi
 if [ -n "$particle_arg" ]; then
   if [ -n "$run" ]; then url="${url}&particle=K"; else url="${url}?particle=K"; fi
 fi
-ssh -x -t -o ExitOnForwardFailure=yes -L "${port}:localhost:${port}" kek \
+ssh -x -t -o "HostName=${calib_node}" -o ExitOnForwardFailure=yes -L "${port}:localhost:${port}" kek \
   "/home/had/sryuta/JPARC2025E72/calibration/mip_web/mip_remote.sh ${run} ${particle_arg} --port ${port}" |
 while IFS= read -r line; do
   printf '%s\n' "$line"
