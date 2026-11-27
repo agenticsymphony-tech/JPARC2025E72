@@ -1673,12 +1673,18 @@ def notify_awaiting_slack(
 
     short = (sha or "")[:8]
     missing_delivery = []
+    revalidated_pending = False
     if isinstance(st, dict):
         subject = build_subject(int(run), st)
         pdf_index = final_qa_index.index_from_subject(int(run), subject)
         n_pdf = pdf_index.get("n_pdf", 0)
         missing_delivery = ensure_slack_qa_deliveries(
             int(run), subject, pdf_index=pdf_index,
+        )
+        revalidated_pending = (
+            effective_status(st) == STATUS_AWAITING and is_process_complete(st)
+            and not subject_missing(subject) and subject_sha(subject) == sha
+            and not missing_delivery
         )
     else:
         n_pdf = final_qa_index.index_summary(int(run)).get("n_pdf", 0)
@@ -1703,8 +1709,11 @@ def notify_awaiting_slack(
         blocks = awaiting_action_blocks(int(run), sha, st)
     previous = (slack_notify.load_state(int(run)).get("failures") or {}).get(key)
     previous_text = str(previous.get("text") or "") if isinstance(previous, dict) else ""
-    terminal_markers = ("【中止】", "【置き換え済み", "【承認済み", "【停止・再開", "【状態更新")
-    if previous_text and any(marker in previous_text for marker in terminal_markers):
+    terminal_markers = ("【中止】", "【置き換え済み", "【承認済み", "【停止・再開")
+    invalid_markers = ("【状態更新・再実行により無効】", "【状態を照合できず無効】")
+    terminal = any(marker in previous_text for marker in terminal_markers)
+    invalid = any(marker in previous_text for marker in invalid_markers)
+    if terminal or (invalid and not revalidated_pending):
         return True, f"terminal approval post preserved: {key}"
     if previous_text == text:
         if blocks is not None:

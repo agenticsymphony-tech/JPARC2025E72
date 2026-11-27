@@ -129,5 +129,87 @@ class LegacyBcinEvidenceTests(unittest.TestCase):
             self.assertFalse(approval.approval_subject_matches(self.pinned(saved), self.current))
 
 
+
+class PendingNotificationRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        from common.lib import slack_notify
+        self.slack = slack_notify
+        self.subject = {"missing": []}
+        self.sha = approval.subject_sha(self.subject)
+        self.state = {"status": approval.STATUS_AWAITING, "finished": True}
+        self.key = "awaiting_final_approval:" + self.sha[:8]
+        self.previous = {"failures": {self.key: {
+            "ts": "test-ts", "text": "【状態更新・再実行により無効】",
+        }}}
+        patches = [
+            mock.patch.object(approval, "build_subject", return_value=self.subject),
+            mock.patch.object(approval, "ensure_slack_qa_deliveries", return_value=[]),
+            mock.patch("common.lib.final_qa_index.index_from_subject", return_value={"n_pdf": 1}),
+            mock.patch.object(approval, "awaiting_stage_summary", return_value="test stage"),
+            mock.patch.object(approval, "awaiting_title", return_value="test lane"),
+            mock.patch.object(approval, "awaiting_action_blocks", return_value=[{"type": "actions"}]),
+            mock.patch.object(slack_notify, "load_state", return_value=self.previous),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.update = mock.patch.object(
+            slack_notify, "try_update_failure_message", return_value=(True, "updated failure"),
+        ).start()
+        self.post = mock.patch.object(slack_notify, "try_notify_failure").start()
+        self.addCleanup(mock.patch.stopall)
+
+    def test_verified_pending_qa_restores_its_invalidated_controls(self):
+        approval.notify_awaiting_slack(987654, self.sha, self.state)
+        self.update.assert_called_once()
+        self.assertEqual([{"type": "actions"}], self.update.call_args.kwargs["blocks"])
+
+    def test_a_stale_requested_digest_cannot_restore_controls(self):
+        key = "awaiting_final_approval:" + ("f" * 16)[:8]
+        self.previous["failures"][key] = self.previous["failures"][self.key]
+        approval.notify_awaiting_slack(987654, "f" * 16, self.state)
+        self.update.assert_not_called()
+        self.post.assert_not_called()
+
+    def test_incomplete_qa_cannot_restore_controls(self):
+        self.subject["missing"].append("qa_param:dc:reso:bcin")
+        sha = approval.subject_sha(self.subject)
+        self.previous["failures"]["awaiting_final_approval:" + sha[:8]] = self.previous["failures"][self.key]
+        approval.notify_awaiting_slack(987654, sha, self.state)
+        self.update.assert_not_called()
+        self.post.assert_not_called()
+
+    def test_failed_pdf_delivery_cannot_restore_controls(self):
+        with mock.patch.object(approval, "ensure_slack_qa_deliveries", return_value=["missing.pdf"]):
+            approval.notify_awaiting_slack(987654, self.sha, self.state)
+        self.update.assert_not_called()
+        self.post.assert_not_called()
+
+    def test_an_actual_approval_or_cancel_remains_terminal(self):
+        for text in ("【承認済み】", "【中止】", "【置き換え済み・旧スレッド】"):
+            self.previous["failures"][self.key]["text"] = text
+            approval.notify_awaiting_slack(987654, self.sha, self.state)
+        self.update.assert_not_called()
+        self.post.assert_not_called()
+
+    def test_a_completed_decision_cannot_be_reopened_by_pending_refresh(self):
+        state = dict(self.state, status=approval.STATUS_APPROVED)
+        approval.notify_awaiting_slack(987654, self.sha, state)
+        self.update.assert_not_called()
+        self.post.assert_not_called()
+
+    def test_status_refresh_requests_revalidation_of_an_invalidated_pending_post(self):
+        from common.lib import calib_slack_status
+        with mock.patch.object(approval, "notify_awaiting_slack", return_value=(True, "updated failure")) as notify, \
+             mock.patch.object(approval, "append_approval_journal"), \
+             mock.patch("common.lib.calib_anomaly.read_check_reason", return_value=""):
+            updated, errors = calib_slack_status._refresh_current_approval_posts(
+                987654, {}, [("bcin", self.state)], self.previous["failures"],
+            )
+        self.assertEqual([], errors)
+        self.assertEqual(["updated failure"], updated)
+        notify.assert_called_once_with(987654, self.sha, self.state)
+
+
 if __name__ == "__main__":
     unittest.main()

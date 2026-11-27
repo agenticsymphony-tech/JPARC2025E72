@@ -534,7 +534,7 @@ def _refresh_current_approval_posts(run, parent, states, failures):
         previous = failures.get(key)
         previous_text = str(previous.get("text") or "") if isinstance(previous, dict) else ""
         if any(marker in previous_text for marker in (
-            "【中止】", "【置き換え済み", "【承認済み", "【停止・再開", "【状態更新",
+            "【中止】", "【置き換え済み", "【承認済み", "【停止・再開",
         )):
             continue
         ok, message = calib_approval.notify_awaiting_slack(
