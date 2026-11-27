@@ -121,6 +121,7 @@ def manual_fit_failures(run, detector, particle, tree):
     """A requested manual update must be valid in the new production result."""
     from . import fit_overrides
     settings = fit_overrides.load(run).get("fit", {}).get(detector, {}).get("hdprm", {})
+    locks = fit_overrides.calib_lock_keys(run, detector)
     failures = []
     row_by_segment = {int(value): index for index, value in enumerate(tree["ch"])}
     for channel, entry in settings.items():
@@ -129,6 +130,8 @@ def manual_fit_failures(run, detector, particle, tree):
         except ValueError:
             continue
         if det != detector or particle not in entry.get(quantity+"_fit", {}):
+            continue
+        if parameter_key(channel) in locks:
             continue
         row = 0 if detector == "BAC" and quantity == "tdc" else row_by_segment.get(segment)
         index = ("ABCDS".index(side) if detector == "KVC" and quantity == "pedestal"
@@ -151,4 +154,89 @@ def manual_fit_failures(run, detector, particle, tree):
                 valid = False
         if not valid:
             failures.append(flag_label(detector, segment, side, quantity))
+    return failures
+
+
+def t0_fit_failures(run, particle, tree):
+    """Required T0 fits must succeed before any T0 constants can be adopted."""
+    from . import fit_overrides
+    settings = fit_overrides.load(run).get("fit", {}).get("BH2", {}).get("t0", {})
+    required = set()
+    for channel, entry in settings.items():
+        match = re.fullmatch(r"bh2-(\d+)-t0", channel)
+        if match and particle in entry.get("gaussian_fit", {}):
+            required.add(int(match[1]))
+    channels = list(tree.get("ch", []))
+    for index, segment in enumerate(channels):
+        if "fit_required" in tree and bool(tree["fit_required"][index]):
+            required.add(int(segment))
+    by_segment = {int(segment): index for index, segment in enumerate(channels)}
+    locks = fit_overrides.calib_lock_keys(run, "BH2", "t0")
+    failures = []
+    for segment in sorted(required):
+        if parameter_key(f"bh2-{segment}-t0", "t0") in locks:
+            continue
+        index = by_segment.get(segment)
+        valid = False
+        if index is not None:
+            try:
+                method = tree["method"][index]
+                method = method.decode() if isinstance(method, bytes) else str(method)
+                valid = (bool(tree["valid"][index]) and bool(tree["success"][index])
+                         and method == "gaussian")
+            except (KeyError, IndexError, TypeError, ValueError):
+                pass
+        if not valid:
+            failures.append(f"BH2:seg{segment}:T0")
+    return failures
+
+
+def parameter_key(channel, mode="hdprm"):
+    """Exact HodoParam row affected by one supported manual channel."""
+    if mode == "t0":
+        match = re.fullmatch(r"bh2-(\d+)-t0", str(channel))
+        if not match or not 0 <= int(match[1]) < config.NUM_OF_CH["BH2"]:
+            raise ValueError("BH2 T0 channel is invalid")
+        return f"{config.DETECTOR_I_LIST['BH2']}-0-{int(match[1])}-1-2"
+    detector, segment, side, quantity = parse_key(channel)
+    position = "ABCDS".index(side) if detector == "KVC" else ("U", "D").index(side)
+    if detector == "KVC" and quantity == "tdc":
+        position = 4
+    kind = 1 if quantity == "tdc" else 0
+    return f"{config.DETECTOR_I_LIST[detector]}-0-{segment}-{kind}-{position}"
+
+
+def manual_targets(run, detector, particle, mode="hdprm"):
+    from . import fit_overrides
+    entries = fit_overrides.load(run).get("fit", {}).get(detector, {}).get(mode, {})
+    targets = {}
+    for channel, entry in entries.items():
+        if mode == "t0":
+            field = "gaussian_fit"
+        else:
+            # The older left-edge tuner stores entries without model parameters.
+            if not any(kind in entry for kind in ("mip_fit", "tdc_fit", "pedestal_fit", "tot_fit")):
+                continue
+            det, _segment, _side, quantity = parse_key(channel)
+            if det != detector:
+                continue
+            field = quantity+"_fit"
+        if particle in entry.get(field, {}):
+            targets[channel] = parameter_key(channel, mode)
+    return targets
+
+
+def missing_manual_updates(run, detector, particle, data, mode="hdprm"):
+    """Requested unlocked refits must produce writable rows; explicit locks win."""
+    from . import fit_overrides
+    locks = fit_overrides.calib_lock_keys(run, detector, mode)
+    failures = []
+    for channel, row_key in manual_targets(run, detector, particle, mode).items():
+        if row_key in data or row_key in locks:
+            continue
+        if mode == "t0":
+            segment = int(channel.split("-")[1])
+            failures.append(f"BH2:seg{segment}:T0")
+        else:
+            failures.append(flag_label(*parse_key(channel)))
     return failures

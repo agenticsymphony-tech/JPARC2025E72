@@ -166,8 +166,7 @@ void analyze(TString path, TString particle){
                 has_settings = ana_helper::load_mip_settings(std::string(key.Data()) + ":" + particle.Data(), settings);
             result = ana_helper::adc_fit(h_bh2_adc[0][i], c_bh2, nth_pad, n_rebin,
                 has_settings ? &settings : nullptr, &mip_states[0][i]);
-            if (has_settings && !mip_states[0][i].success)
-                throw std::runtime_error("manual MIP fit failed for " + std::string(key.Data()));
+            // Preserve failed-fit QA; update_param blocks adopting failed manual channels.
         }
         adc_up.push_back(result);
         nth_pad++;
@@ -191,8 +190,7 @@ void analyze(TString path, TString particle){
                 has_settings = ana_helper::load_mip_settings(std::string(key.Data()) + ":" + particle.Data(), settings);
             result = ana_helper::adc_fit(h_bh2_adc[1][i], c_bh2, nth_pad, n_rebin,
                 has_settings ? &settings : nullptr, &mip_states[1][i]);
-            if (has_settings && !mip_states[1][i].success)
-                throw std::runtime_error("manual MIP fit failed for " + std::string(key.Data()));
+            // Preserve failed-fit QA; update_param blocks adopting failed manual channels.
         }
         adc_down.push_back(result);
         nth_pad++;        

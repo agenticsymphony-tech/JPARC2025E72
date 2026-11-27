@@ -154,6 +154,17 @@ def _hdprm_skip_anomaly(a, det, path):
         family = "hdprm/KVC"
     else:
         return None
+    # Explicitly retained rows are outside this stage's fit-quality population.
+    from common.lib import hodo_tuning, fit_overrides
+    locks = fit_overrides.calib_lock_keys(a.run, det)
+    if locks:
+        eligible = ([f"BAC:seg{int(ch)}:adc" for ch in tree["ch"]] if det == "BAC" and "adc_ok" in tree else [])
+        if "tdc_ok" in tree:
+            eligible += (["BAC:tdc_sum"] if det == "BAC" else [f"KVC:seg{int(ch)}:tdc" for ch in tree["ch"]])
+        retained = {label for label in eligible
+                    if hodo_tuning.parameter_key(hodo_tuning.review_flag_key(dict(family="hodo", mode="hdprm", source="auto", det=det, channel=label))) in locks}
+        labels = [label for label in labels if label not in retained]
+        bad, total = len(labels), total-len(retained)
     reason = calib_anomaly.decide_ratio(
         family, bad, total, calib_anomaly.HDPRM_SKIP_RATIO, labels,
     )
@@ -196,6 +207,14 @@ def collect_hdprm(a, pf):
         if _hdprm_skip_anomaly(a, det, path):
             return {}, [conv.SETTLED]
         d = update_hdprm.make_dictdata(str(path), det, run=a.run)
+        missing = hodo_tuning.missing_manual_updates(a.run, det, a.suffix, d)
+        if missing:
+            reason = "write_blocked: manual HDPRM row omitted by fit quality or calibration lock: "+", ".join(missing)
+            calib_anomaly.remember_check_reason(a.run, reason)
+            calib_anomaly.dump_candidates(
+                a.run, calib_anomaly.candidates_payload("hodo", "hdprm", det, missing, reason),
+            )
+            return {}, [conv.SETTLED]
         data.update(d)
         ok(f"{det:<6}", len(d))
     return data, []
@@ -205,7 +224,24 @@ def collect_t0(a, pf):
     found = fresh_outputs(a.run, [("T0_Offset", "T0_Offset", "", a.suffix)], [decode(a.run, "Hodo")])
     if "T0_Offset" not in found:
         return {}, []
+    from common.lib import hodo_tuning
+    import uproot
+    with uproot.open(found["T0_Offset"]) as output:
+        fit_tree = output["t0_fit"].arrays(library="np") if "t0_fit" in output else {}
+        failed = hodo_tuning.t0_fit_failures(a.run, a.suffix, fit_tree)
+    if failed:
+        calib_anomaly.remember_check_reason(
+            a.run, "write_blocked: required T0 fit not adopted: "+", ".join(failed),
+        )
+        return {}, [conv.SETTLED]
     data = update_hdprm.make_t0_offset_dictdata(str(found["T0_Offset"]))
+    data = update_hdprm._drop_locked(a.run, "BH2", data, mode="t0")
+    missing = hodo_tuning.missing_manual_updates(a.run, "BH2", a.suffix, data, mode="t0")
+    if missing:
+        calib_anomaly.remember_check_reason(
+            a.run, "write_blocked: manual T0 row omitted by fit quality or calibration lock: "+", ".join(missing),
+        )
+        return {}, [conv.SETTLED]
     ok("T0_Offset ", len(data))
     return data, []
 

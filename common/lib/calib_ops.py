@@ -548,11 +548,15 @@ def run_dispatch(
         try:
             sys.path.insert(0, str(DISPATCH_SCRIPT.parent))
             import calib_dispatch as cd
+            _, resume_cfg = cd.load_config(yml)
             state, repeat_lane = cd.apply_d5_again(
-                run, subject_sha, user_id=user_id,
+                run, subject_sha, user_id=user_id, resume_cfg=resume_cfg,
             )
         except SystemExit as exc:
-            return False, f"d5-again refused (exit={exc.code}); use the latest final QA"
+            return False, (
+                f"d5-again refused (exit={exc.code}); verify the saved session/plan "
+                "and use the latest final QA"
+            )
         except Exception as exc:
             return False, f"d5-again failed: {type(exc).__name__}: {exc}"
         ok, message = run_dispatch(

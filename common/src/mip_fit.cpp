@@ -210,6 +210,33 @@ describe_mip_fit(
 }
 
 //_____________________________________________________________________________
+namespace {
+void check_manual_peak(TF1* function, const TH1D* histogram, MipFitState& state)
+{
+    if (!state.success) return;
+    // A constrained minimum at a boundary is not an observed interior peak.
+    // The tolerance only identifies numeric limit contact; it is not a detector time cut.
+    const double span = state.upper-state.lower;
+    const double tolerance = std::max(span, histogram->GetBinWidth(1))*1.e-6;
+    const double peak = state.function == "landau"
+        ? function->GetMaximumX(state.lower, state.upper) : state.parameters[1];
+    if (!std::isfinite(peak) || peak <= state.lower+tolerance || peak >= state.upper-tolerance) {
+        state.success = false;
+        state.rejection_reason = "peak_at_range_boundary";
+        return;
+    }
+    double lower = 0., upper = 0.;
+    function->GetParLimits(2, lower, upper);
+    const double width_tolerance = std::max(span, std::abs(state.parameters[2]))*1.e-6;
+    if (lower < upper && (state.parameters[2] <= lower+width_tolerance
+                         || state.parameters[2] >= upper-width_tolerance)) {
+        state.success = false;
+        state.rejection_reason = "width_at_limit";
+    }
+}
+}
+
+//_____________________________________________________________________________
 TF1*
 fit_manual_t0(
     TH1D* histogram,
@@ -241,6 +268,7 @@ fit_manual_t0(
             upper = std::min(settings.upper, state.parameters[1]+2.*state.parameters[2]);
         }
     }
+    check_manual_peak(function.get(), histogram, state);
     function->SetLineColor(kOrange);
     function->SetLineWidth(2);
     function->SetNpx(1000);
@@ -287,6 +315,7 @@ fit_manual_mip(
             upper = std::min(histogram->GetXaxis()->GetXmax(), state.parameters[1] + 2.2*state.parameters[2]);
         }
     }
+    check_manual_peak(chosen, histogram, state);
     chosen->SetLineColor(kOrange);
     chosen->SetLineWidth(2);
     chosen->SetNpx(1000);

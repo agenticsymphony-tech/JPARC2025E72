@@ -98,6 +98,7 @@ def populate_dispatch_lib(
     )
 
     shutil.copy(repo / "calibration" / "scripts" / "calib_dispatch.py", scripts)
+    shutil.copy(repo / "calibration" / "scripts" / "calib_session.py", scripts)
     shutil.copy(repo / "calibration" / "scripts" / "calib_convergence.py", scripts)
     # Dispatch calls ledger sync on transitions; keep tests local and silent.
     (scripts / "sync_run_ledger.py").write_text(

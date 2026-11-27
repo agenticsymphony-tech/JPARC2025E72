@@ -1,6 +1,7 @@
 """Approval, delivery and state races in parallel calibration lanes (no Slack I/O)."""
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -28,6 +29,20 @@ class ParallelSlackTests(unittest.TestCase):
         output_patch = mock.patch.object(config, "OUTPUT_DIR", self.output)
         output_patch.start()
         self.addCleanup(output_patch.stop)
+        # Ledger synchronization is an external subprocess; keep these state
+        # tests isolated and avoid the broad Popen mocks intercepting it.
+        ledger_patch = mock.patch.object(cd, "sync_run_ledger", return_value=True)
+        ledger_patch.start()
+        self.addCleanup(ledger_patch.stop)
+        # No subprocess or Slack network call is allowed in this suite. Tests
+        # explicitly replace these guards with their own local mocks as needed.
+        for target, name in [(calib_ops.subprocess, "Popen"), (socket.socket, "connect"),
+                             (slack_notify, "_api"), (slack_notify, "_upload_pdf")]:
+            guard = mock.patch.object(
+                target, name, side_effect=AssertionError("unexpected external call: " + name),
+            )
+            guard.start()
+            self.addCleanup(guard.stop)
         env_patch = mock.patch.dict(os.environ, {"E72_CALIB_LANE": ""})
         env_patch.start()
         self.addCleanup(env_patch.stop)

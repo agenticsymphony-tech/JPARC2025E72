@@ -81,6 +81,7 @@ main(
         if (!output) throw std::runtime_error("cannot write preview result");
         output << std::setprecision(17);
         output << "{\"success\":" << (state.success ? "true" : "false")
+            << ",\"rejection_reason\":\"" << state.rejection_reason << "\""
             << ",\"status\":" << state.status << ",\"covariance\":" << state.covariance
             << ",\"ndf\":" << state.ndf << ",\"function\":\"" << state.function << "\",\"parameters\":[";
         for (int i = 0; i < 4; ++i) {
@@ -90,7 +91,7 @@ main(
         output << "],\"range\":[" << state.lower << ',' << state.upper << "],\"curve\":[";
         TF1 curve("preview_curve", state.function == "landau" ? "landaun(0)+pol0(3)" : "gausn(0)+pol0(3)", state.lower, state.upper);
         curve.SetParameters(state.parameters.data());
-        for (int i = 0; state.function != "mean" && i <= 300; ++i) {
+        for (int i = 0; state.success && state.function != "mean" && i <= 300; ++i) {
             const double x = state.lower + (state.upper-state.lower)*i/300.;
             const double y = curve.Eval(x);
             if (i) output << ',';

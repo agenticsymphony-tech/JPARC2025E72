@@ -91,7 +91,13 @@ class App:
         return [float(edges[0]), float(edges[used])]
 
     def write_blockers(self, doc):
-        return []
+        blockers = []
+        for key in doc["staged"]:
+            target = self.target_app(key)
+            row_key = hodo_tuning.parameter_key(key, self.mode)
+            if row_key in fit_overrides.calib_lock_keys(self.run, target.detector, self.mode):
+                blockers.append(target.channel_label(key)+"（較正値を固定中）")
+        return blockers
 
     def clear_reviewed_flags(self, doc):
         return None
@@ -137,6 +143,8 @@ class App:
                     and hold.get("id") == job["hold_id"]
                     and time.time() - job.get("started_at", time.time()) > 120):
                 job.update(status="failed", message="設定は保存済みですが、再実行の開始を確認できません。Slackと再開ログを確認してください")
+            if job["status"] == "done" and App.write_blockers(self, doc):
+                job.update(status="failed", message="再実行中に対象の較正値が固定されました。変更の反映を確認できないため、固定設定とSlackのQAを確認してください")
             if job["status"] != "running":
                 doc["fingerprint"] = current
                 doc["staged"], doc["receipts"] = {}, {}
@@ -499,7 +507,7 @@ class App:
                     raise ValueError("承認待ちの対象が変わりました。確認画面を開き直してください")
                 blockers = self.write_blockers(doc)
                 if blockers:
-                    raise ValueError("未調整の要確認チャンネル: "+", ".join(blockers))
+                    raise ValueError("Writeできない項目（未調整または較正値の固定）: "+", ".join(blockers))
                 overrides = read_json(fit_overrides.overrides_path(self.run), fit_overrides.empty_doc())
                 for key, row in doc["staged"].items():
                     target_app = self.target_app(key)
@@ -783,7 +791,7 @@ class HodoApp(App):
         return rows, unresolved
 
     def write_blockers(self, doc):
-        return self.flags_to_resolve(doc)[1]
+        return super().write_blockers(doc)+self.flags_to_resolve(doc)[1]
 
     def clear_reviewed_flags(self, doc):
         rows, unresolved = self.flags_to_resolve(doc)

@@ -66,6 +66,7 @@ main(
         if (!output) throw std::runtime_error("cannot write T0 preview");
         output << std::setprecision(17);
         output << "{\"function\":\"gaussian\",\"success\":" << (state.success ? "true" : "false")
+            << ",\"rejection_reason\":\"" << state.rejection_reason << "\""
             << ",\"status\":" << state.status << ",\"covariance\":" << state.covariance
             << ",\"ndf\":" << state.ndf << ",\"parameters\":[";
         for (int parameter = 0; parameter < 3; ++parameter) {
@@ -75,7 +76,7 @@ main(
         output << "],\"range\":[" << state.lower << ',' << state.upper << "],\"curve\":[";
         TF1 curve("t0_curve", "gausn", state.lower, state.upper);
         curve.SetParameters(state.parameters.data());
-        for (int point = 0; state.status >= 0 && point <= 300; ++point) {
+        for (int point = 0; (curve_only || state.success) && point <= 300; ++point) {
             const double x = state.lower+(state.upper-state.lower)*point/300.;
             const double y = curve.Eval(x);
             if (point) output << ',';

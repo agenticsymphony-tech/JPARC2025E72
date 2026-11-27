@@ -522,7 +522,9 @@ def should_gate_after_step(
     if rc != runner.EXIT_OK or automatic:
         return False
     if name == "d5_pass":
-        return d5_converged_path(run).is_file()
+        # The final QA already offers approve/iterate; avoid a second review
+        # gate immediately before it. Earlier convergence gates stay intact.
+        return has_next and d5_converged_path(run).is_file()
     if name == "hodo_hdphc":
         return has_next and (hodo_phc_finished or force_hodo_phc_review)
     return has_next
@@ -1578,7 +1580,7 @@ def resolve_approval_state(run, expected_subject_sha=None):
 
 
 #_____________________________________________________________________________
-def apply_d5_again(run, expected_subject_sha, *, user_id=None):
+def apply_d5_again(run, expected_subject_sha, *, user_id=None, resume_cfg=None):
     """Claim one final D5 review for another pass; caller starts only that lane."""
     expected = str(expected_subject_sha or "").strip()
     if not expected:
@@ -1610,11 +1612,17 @@ def apply_d5_again(run, expected_subject_sha, *, user_id=None):
             runner.fail("the final planned step is not D5 alignment")
         if state.get("step") != row.get("name"):
             runner.fail("D5 final QA does not match the saved plan")
+        if resume_cfg is not None:
+            if int(resume_cfg["run"]) != int(run):
+                runner.fail("D5 resume session has a different run number")
+            candidate_cfg = cfg_for_lane_resume(resume_cfg, lane)
+            require_resume_plan(candidate_cfg, state)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         generation = secrets.token_hex(12)
         archive = path.parent / "d5_repeat_history" / f"{stamp}_{generation}.json"
         write_json(archive, state)
         marker = d5_converged_path(run)
+        marker_copy = None
         if marker.is_file():
             marker_copy = archive.with_suffix(".converged.txt")
             shutil.copy2(marker, marker_copy)
@@ -1639,9 +1647,16 @@ def apply_d5_again(run, expected_subject_sha, *, user_id=None):
             if isinstance(item, int) and item < index
         ]
         for key in ("hold", "hold_reason", "gate_waiter", "waiter_pid",
-                    "approval", "approval_post"):
+                    "gate_waiter_pid", "approval", "approval_post"):
             state.pop(key, None)
-        write_state(run, state, lane=lane)
+        try:
+            write_state(run, state, lane=lane)
+        except BaseException:
+            # A failed state transaction must not invalidate the old final QA
+            # by removing only its convergence marker.
+            if marker_copy is not None and not marker.exists():
+                shutil.copy2(marker_copy, marker)
+            raise
     calib_approval.append_approval_journal(run, {
         "event": "d5_again", "subject_sha": expected, "lane": lane or None,
         "generation": generation, "round": repeat_round,
@@ -1706,6 +1721,19 @@ def sync_coordinator_completion(run):
 
 #_____________________________________________________________________________
 def do_approve(cfg, note, via, user_id, expected_subject_sha=None):
+    # Serialize the complete check-and-write transaction with D5 repeat and
+    # other state operations, including CLI callers outside the Slack ops lock.
+    state, lane = resolve_approval_state(
+        cfg["run"], expected_subject_sha=expected_subject_sha,
+    )
+    if state is None:
+        return _do_approve_locked(cfg, note, via, user_id, expected_subject_sha)
+    with locked_path(state_path(cfg["run"], lane=lane)):
+        return _do_approve_locked(cfg, note, via, user_id, expected_subject_sha)
+
+
+#_____________________________________________________________________________
+def _do_approve_locked(cfg, note, via, user_id, expected_subject_sha=None):
     via = via or "cli"
     st, state_lane = resolve_approval_state(
         cfg["run"], expected_subject_sha=expected_subject_sha,
@@ -1836,6 +1864,17 @@ def do_approve(cfg, note, via, user_id, expected_subject_sha=None):
 
 #_____________________________________________________________________________
 def do_revoke(cfg, reason, expected_subject_sha=None):
+    state, lane = resolve_approval_state(
+        cfg["run"], expected_subject_sha=expected_subject_sha,
+    )
+    if state is None:
+        return _do_revoke_locked(cfg, reason, expected_subject_sha)
+    with locked_path(state_path(cfg["run"], lane=lane)):
+        return _do_revoke_locked(cfg, reason, expected_subject_sha)
+
+
+#_____________________________________________________________________________
+def _do_revoke_locked(cfg, reason, expected_subject_sha=None):
     reason = (reason or "manual revoke").strip() or "manual revoke"
     st, state_lane = resolve_approval_state(
         cfg["run"], expected_subject_sha=expected_subject_sha,
@@ -2175,6 +2214,13 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
     last_opts = {}
     last_index = start_index - 1
     prev0 = read_state(cfg["run"]) if not dry_run else None
+    if (prev0 and prev0.get("step") == "d5_pass"
+            and prev0.get("index") == start_index
+            and (prev0.get("hold") or {}).get("decision") == "refit"):
+        # A waiter can be stopped before refit is requested. On resume that
+        # request bypasses the in-process refit branch, so clear convergence
+        # here as well or iterate_d5_align would skip the requested pass.
+        d5_converged_path(cfg["run"]).unlink(missing_ok=True)
     unverified = list((prev0 or {}).get("unverified") or []) if prev0 else []
     phc_extra_review_round = (prev0 or {}).get("phc_extra_review_round")
     stale_retries = {}

@@ -11,6 +11,20 @@
 
 namespace ana_helper {
 
+    static void draw_manual_rejection(const MipFitState& state) {
+        if (state.success) return;
+        const char* message = state.rejection_reason == "peak_at_range_boundary"
+            ? "REJECTED: boundary peak"
+            : state.rejection_reason == "width_at_limit"
+            ? "REJECTED: width at limit" : "REJECTED: invalid fit";
+        TLatex text;
+        text.SetTextColor(kRed);
+        text.SetTextFont(62);
+        text.SetTextSize(.045);
+        text.DrawLatexNDC(.13, .87, message);
+    }
+
+
     static Bool_t valid_root_fit(TF1* function, Int_t status, Int_t covariance, Bool_t require_covariance = kTRUE) {
         if ((status != 0 && status != 4000) || function->GetNDF() <= 0
             || !std::isfinite(function->GetChisquare())
@@ -99,11 +113,14 @@ namespace ana_helper {
             result.fit_method = state.success ? "gaussian" : "invalid";
             h->GetXaxis()->SetRangeUser(settings->lower, settings->upper);
             h->Draw();
-            fitted->DrawCopy("same");
-            TLine* line = new TLine(result.par[1], 0., result.par[1], h->GetMaximum());
-            line->SetLineStyle(2);
-            line->SetLineColor(kRed);
-            line->Draw("same");
+            if (state.success) fitted->DrawCopy("same");
+            else draw_manual_rejection(state);
+            if (state.success) {
+                TLine* line = new TLine(result.par[1], 0., result.par[1], h->GetMaximum());
+                line->SetLineStyle(2);
+                line->SetLineColor(kRed);
+                line->Draw("same");
+            }
             c->Update();
             if (fit_state) *fit_state = state;
             delete fitted;
@@ -295,11 +312,14 @@ namespace ana_helper {
             result.additional = {state.success ? 1.0 : 0.0};
             h->GetXaxis()->SetRangeUser(settings->lower, settings->upper);
             h->Draw();
-            fitted->DrawCopy("same");
-            TLine* line = new TLine(result.par[1], 0., result.par[1], h->GetMaximum());
-            line->SetLineStyle(2);
-            line->SetLineColor(kRed);
-            line->Draw("same");
+            if (state.success) fitted->DrawCopy("same");
+            else draw_manual_rejection(state);
+            if (state.success) {
+                TLine* line = new TLine(result.par[1], 0., result.par[1], h->GetMaximum());
+                line->SetLineStyle(2);
+                line->SetLineColor(kRed);
+                line->Draw("same");
+            }
             c->Update();
             if (fit_state) *fit_state = state;
             delete fitted;
@@ -454,17 +474,21 @@ namespace ana_helper {
             result.fit_valid = summary.valid;
             h->GetXaxis()->SetRangeUser(mip_range_left, statistics_right);
             h->Draw();
-            for (double position : {summary.lower, summary.upper, summary.mean, summary.median}) {
-                auto* line = new TLine(position, 0., position, h->GetMaximum());
-                line->SetLineColor(position == summary.mean ? kOrange : kGreen+2);
-                line->SetLineStyle(position == summary.mean ? 1 : 2);
-                line->Draw("same");
+            if (summary.valid) {
+                for (double position : {summary.lower, summary.upper, summary.mean, summary.median}) {
+                    auto* line = new TLine(position, 0., position, h->GetMaximum());
+                    line->SetLineColor(position == summary.mean ? kOrange : kGreen+2);
+                    line->SetLineStyle(position == summary.mean ? 1 : 2);
+                    line->Draw("same");
+                }
+                auto* note = new TLatex();
+                note->SetNDC();
+                note->SetTextSize(.035);
+                note->DrawLatex(.45, .85, Form("Mean %.2f, median %.2f", summary.mean, summary.median));
+                note->DrawLatex(.45, .79, Form("ADC range [%.2f, %.2f]", summary.lower, summary.upper));
+            } else if (state_output) {
+                draw_manual_rejection(*state_output);
             }
-            auto* note = new TLatex();
-            note->SetNDC();
-            note->SetTextSize(.035);
-            note->DrawLatex(.45, .85, Form("Mean %.2f, median %.2f", summary.mean, summary.median));
-            note->DrawLatex(.45, .79, Form("ADC range [%.2f, %.2f]", summary.lower, summary.upper));
             delete f_prefit;
         } else if (settings) {
             h->GetXaxis()->UnZoom();
@@ -482,6 +506,7 @@ namespace ana_helper {
             if (fitted_state.function == "landau")
                 result.par[4] = fitted->GetMaximumX(fitted_state.lower, fitted_state.upper);
             result.chi_square = fitted_state.chi_square;
+            result.ndf = fitted_state.ndf;
             result.migrad_stats = fitted_state.status;
             result.covariance_status = fitted_state.covariance;
             result.fit_valid = fitted_state.success;
@@ -491,7 +516,8 @@ namespace ana_helper {
                 result.par[4] + 5.0*result.par[5]
             );
             h->Draw();
-            fitted->Draw("same");
+            if (fitted_state.success) fitted->Draw("same");
+            else draw_manual_rejection(fitted_state);
             delete f_prefit;
         } else if (evnum_within_range >= adc_mip_min_fit || conf.hdprm_typical_value.par.empty()) {
             Int_t mip_peak_bin     = h->GetMaximumBin();
@@ -698,10 +724,12 @@ namespace ana_helper {
         ped_line->SetLineStyle(2); // 点線に設定
         ped_line->SetLineColor(kRed); // 色を赤に設定
         ped_line->Draw("same");
-        TLine *mip_line = new TLine(result.par[4], 0, result.par[4], h->GetMaximum());
-        mip_line->SetLineStyle(2); // 点線に設定
-        mip_line->SetLineColor(kRed); // 色を赤に設定
-        mip_line->Draw("same");
+        if (!settings || result.fit_valid) {
+            TLine *mip_line = new TLine(result.par[4], 0, result.par[4], h->GetMaximum());
+            mip_line->SetLineStyle(2);
+            mip_line->SetLineColor(kRed);
+            mip_line->Draw("same");
+        }
 
         c->Update();
 
@@ -1537,7 +1565,8 @@ namespace ana_helper {
             result.fit_method = state.success ? state.function : "invalid";
             h->GetXaxis()->SetRangeUser(state.lower, state.upper);
             h->Draw();
-            fitted->DrawCopy("same");
+            if (state.success) fitted->DrawCopy("same");
+            else draw_manual_rejection(state);
             if (fit_state) *fit_state = state;
             delete fitted;
             c->Update();
@@ -1672,7 +1701,8 @@ namespace ana_helper {
             result.fit_method = state.success ? state.function : "invalid";
             h->GetXaxis()->SetRangeUser(state.lower, state.upper);
             h->Draw();
-            fitted->DrawCopy("same");
+            if (state.success) fitted->DrawCopy("same");
+            else draw_manual_rejection(state);
             if (fit_state) *fit_state = state;
             delete fitted;
             c->Update();
@@ -1830,9 +1860,15 @@ namespace ana_helper {
                 result.err.push_back(fitted->GetParError(parameter));
             }
             result.chi_square = state.chi_square;
+            result.ndf = state.ndf;
+            result.migrad_stats = state.status;
+            result.covariance_status = state.covariance;
+            result.fit_valid = state.success;
+            result.fit_method = state.success ? "gaussian" : "invalid";
             h->GetXaxis()->SetRangeUser(state.lower, state.upper);
             h->Draw();
-            fitted->Draw("same");
+            if (state.success) fitted->Draw("same");
+            else draw_manual_rejection(state);
         } else if (max_bin_content > 10.0) {
 
             Double_t peak_pos = h->GetBinCenter(h->GetMaximumBin());
@@ -1927,11 +1963,13 @@ namespace ana_helper {
                 && std::isfinite(result.par[2]) && result.par[2] >= 0.0;
         }
 
-        TLine *line = new TLine(result.par[1], 0, result.par[1], h->GetMaximum());
-        line->SetLineStyle(2); // 点線に設定
-        line->SetLineWidth(1.5); // 点線に設定
-        line->SetLineColor(kRed); // 色を赤に設定
-        line->Draw("same");
+        if (!settings || result.fit_valid) {
+            TLine *line = new TLine(result.par[1], 0, result.par[1], h->GetMaximum());
+            line->SetLineStyle(2);
+            line->SetLineWidth(1.5);
+            line->SetLineColor(kRed);
+            line->Draw("same");
+        }
 
         c->Update();
 

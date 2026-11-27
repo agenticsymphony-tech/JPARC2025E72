@@ -200,6 +200,10 @@ def flat_mip_fit_path(run):
 
 #_____________________________________________________________________________
 def mip_fit_line(key, particle, settings):
+    from . import hodo_tuning
+    detector, _segment, _side, quantity = hodo_tuning.parse_key(key)
+    if detector != "BH2" or quantity != "mip":
+        raise ValueError("legacy MIP settings require a BH2 MIP channel")
     settings = validate_mip_fit(settings)
     numbers = settings["range"] + settings["parameters"]
     return " ".join([f"{key}:{particle}", settings["function"], settings["range_mode"],
@@ -251,6 +255,8 @@ def validate_t0_fit(settings):
 
 #_____________________________________________________________________________
 def t0_fit_line(key, particle, settings):
+    from . import hodo_tuning
+    hodo_tuning.parameter_key(key, mode="t0")
     settings = validate_t0_fit(settings)
     return " ".join([f"{key}:{particle}", "gaussian", settings["range_mode"],
                      *[format(value, ".17g") for value in settings["range"]+settings["parameters"]+[0.]]])

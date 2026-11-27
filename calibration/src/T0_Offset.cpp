@@ -104,6 +104,7 @@ void analyze(TString path, TString particle){
     // -- container -----
     std::vector<FitResult> t0_offset;
     std::vector<ana_helper::MipFitState> snapshots;
+    std::vector<bool> required_fits;
 
     auto c_t0 = new TCanvas("t0", "", 1500, 1200);
     c_t0->Divide(cols, rows);
@@ -146,8 +147,8 @@ void analyze(TString path, TString particle){
         ana_helper::MipFitState snapshot;
         FitResult result = ana_helper::t0_offset_fit(h_t0_offset[i], c_t0, nth_pad,
             manual || selected_peak ? &settings : nullptr, &snapshot);
-        if ((manual || selected_peak) && !snapshot.success)
-            throw std::runtime_error("selected T0 fit failed for "+key);
+        // Save the complete QA and status tree even when a required fit fails.
+        required_fits.push_back(manual || selected_peak);
         snapshots.push_back(snapshot);
         t0_offset.push_back(result);
         nth_pad++;
@@ -183,8 +184,8 @@ void analyze(TString path, TString particle){
     TTree fit_tree("t0_fit", "Saved T0 Gaussian and fit range");
     Int_t segment, ch_fit, status, covariance, ndf;
     Bool_t success;
-    Bool_t valid;
-    std::string method;
+    Bool_t valid, fit_required;
+    std::string method, rejection_reason;
     Double_t parameters[3], range[2], chi_square;
     fit_tree.Branch("seg", &segment);
     fit_tree.Branch("ch", &ch_fit);
@@ -195,6 +196,8 @@ void analyze(TString path, TString particle){
     fit_tree.Branch("ndf", &ndf);
     fit_tree.Branch("success", &success);
     fit_tree.Branch("valid", &valid);
+    fit_tree.Branch("fit_required", &fit_required);
+    fit_tree.Branch("rejection_reason", &rejection_reason);
     fit_tree.Branch("method", &method);
     fit_tree.Branch("chi_square", &chi_square);
     for (segment = 0; segment < conf.num_of_ch.at("bh2"); ++segment) {
@@ -209,6 +212,8 @@ void analyze(TString path, TString particle){
         success = snapshot.success;
         valid = snapshot.success || (snapshot.function == "moments" && snapshot.statistics.valid);
         method = snapshot.function;
+        fit_required = required_fits[segment];
+        rejection_reason = snapshot.rejection_reason;
         chi_square = snapshot.chi_square;
         fit_tree.Fill();
     }

@@ -41,6 +41,7 @@ struct MipFitState {
     std::string function = "gaussian";
     bool success = false;
     MipStatistics statistics;
+    std::string rejection_reason;
 };
 
 MipStatistics summarize_mip_statistics(TH1D* histogram, double lower, double upper, double qlo = 0., double qhi = 1.);

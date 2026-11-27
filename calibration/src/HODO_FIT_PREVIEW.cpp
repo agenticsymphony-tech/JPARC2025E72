@@ -435,6 +435,7 @@ void write_json(const std::string& path, const Preview& preview, int parameter_c
         << "  \"status\":" << state.status << ",\n"
         << "  \"covariance\":" << state.covariance << ",\n"
         << "  \"ndf\":" << state.ndf << ",\n"
+        << "  \"rejection_reason\":\"" << state.rejection_reason << "\",\n"
         << "  \"success\":" << (success ? "true" : "false") << ",\n"
         << "  \"curve\":";
     if (!success || function == "mean" || function == "mode" || function == "moments" || function == "seed_fallback") {
