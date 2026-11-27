@@ -611,10 +611,11 @@ def build_subject(run: int, st: dict[str, Any]) -> dict[str, Any]:
                 missing.append(f"param:{entry['key']}")
         if "resi" in req_modes or "reso" in req_modes:
             entry = _param_entry(run_i, "DCGEO", "DCGeomParam", suffix, key="DCGEO")
-            if not entry["missing"] and "d5" not in families:
+            chambers = _dc_chambers_from_plan(st) or {"BcOut"}
+            if not entry["missing"] and "d5" not in families and len(chambers) == 1:
                 from . import dcgeo_scope
 
-                chamber = "BcIn" if "bcin" in _dc_chambers_from_plan(st) else "BcOut"
+                chamber = next(iter(chambers))
                 entry["scope"] = dcgeo_scope.for_chamber(entry["path"], chamber)
                 entry["sha"] = entry["scope"]["sha256"]
             params.append(entry)
@@ -672,7 +673,10 @@ def build_subject(run: int, st: dict[str, Any]) -> dict[str, Any]:
     )
 
     from . import channel_flags
-    open_flags = channel_flags.open_needs_review(run)
+    open_flags = [
+        row for row in channel_flags.open_needs_review(run)
+        if not row.get("family") or row.get("family") in families
+    ]
     subject = {
         "plan": st.get("plan"),
         "steps": latest_step_rows(st.get("steps") or []),
@@ -742,7 +746,59 @@ def _approval_comparison_subject(subject: dict[str, Any]) -> dict[str, Any]:
             "hdphc_summary_sha", "hdphc_param_sha", "hdprm_param_sha",
         ):
             result.pop(key, None)
-    return result
+    return _legacy_bcin_scope_comparison(result)
+
+
+#_____________________________________________________________________________
+def _legacy_bcin_scope_comparison(subject: dict[str, Any]) -> dict[str, Any]:
+    """Compare the former BcOut selection bug using the pinned BcIn QA evidence."""
+    if set(subject.get("families") or []) != {"dc"}:
+        return subject
+    if _dc_chambers_from_plan(subject) != {"BcIn"}:
+        return subject
+    finals = {
+        (row.get("family"), row.get("mode"), row.get("chamber"))
+        for row in subject.get("qa_final") or [] if isinstance(row, dict)
+    }
+    evidence = [
+        row for row in subject.get("qa_manifests") or []
+        if isinstance(row, dict) and row.get("required") is True
+        and row.get("final") is True and row.get("checks_ok") is True
+        and row.get("family") == "dc" and row.get("chamber") == "bcin"
+        and row.get("mode") in ("resi", "reso")
+        and (row.get("family"), row.get("mode"), row.get("chamber")) in finals
+    ]
+    if len(evidence) != 1:
+        return subject
+    qa = evidence[0]
+    metadata = qa.get("dcgeo_scope") or {}
+    if not isinstance(metadata, dict):
+        return subject
+    scope = metadata.get("chamber") or {}
+    if (not isinstance(scope, dict) or metadata.get("schema") != 1
+            or type(scope.get("row_count")) is not int or scope["row_count"] < 1
+            or not re.fullmatch(r"[0-9a-f]{64}", str(scope.get("sha256") or ""))):
+        return subject
+    params = []
+    changed = False
+    for entry in subject.get("params") or []:
+        if not isinstance(entry, dict):
+            return subject
+        old_scope = entry.get("scope") or {}
+        if not isinstance(old_scope, dict):
+            return subject
+        snapshots = qa.get("params_written") or qa.get("param_shas") or []
+        bound = any(
+            row.get("name") == entry.get("name") and row.get("sha") == scope["sha256"]
+            for row in snapshots if isinstance(row, dict)
+        )
+        if (entry.get("key") == "DCGEO" and old_scope.get("chamber") == "BcOut"
+                and entry.get("sha") == old_scope.get("sha256") and bound):
+            entry = dict(entry, sha=scope["sha256"],
+                         scope={"chamber": "BcIn", **scope})
+            changed = True
+        params.append(entry)
+    return dict(subject, params=params) if changed else subject
 
 
 #_____________________________________________________________________________
@@ -1009,7 +1065,11 @@ def gate_context(run: int, step: str, index: int, *, lane="") -> str:
     except (OSError, ValueError):
         state = {}
     matching = state.get("step") == step and state.get("index") == index
-    opts = (state.get("opts") or {}) if matching else {}
+    opts = dict(state.get("opts") or {}) if matching else {}
+    plan_state = state.get("plan") or {}
+    if matching and any(key in plan_state or key in state
+                        for key in ("kaon", "calib_particle")):
+        opts["kaon"] = particle_suffix(state)[1] == "K"
     lines = [f"*run{run:05d}* [{lane or 'calib'}] *{stage_title(step, opts)}*",
              parameter_target_summary(lane, step, opts)]
     plan = (state.get("plan") or {}).get("steps") or []
@@ -1229,6 +1289,23 @@ def mip_web_link_block(run: int, mode="hdprm") -> dict[str, Any]:
 
 
 #_____________________________________________________________________________
+def channel_review_context(run: int, mode: str) -> dict[str, Any]:
+    """Name the channel review needed before another fit can write parameters."""
+    from . import channel_flags
+    rows = channel_flags.open_needs_review(run, mode=mode)
+    labels = [str(row.get("channel") or row.get("det") or "?") for row in rows]
+    label_text = ", ".join(labels[:12])
+    if len(labels) > 12:
+        label_text += f"（ほか{len(labels) - 12}件）"
+    label_text = label_text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    text = ("要確認チャンネル: " + label_text + "\n" if label_text else "")
+    text += ("要確認フラグを確認・解除してから再実行してください。"
+             "再実行だけではフラグは解除されません。"
+             "決定できないチャンネルは、既存値を保持するか手直しするかの判断が必要です。")
+    return {"type": "context", "elements": [{"type": "mrkdwn", "text": text}]}
+
+
+#_____________________________________________________________________________
 def continue_block_reason(run: int, hold: dict[str, Any]) -> str:
     """Require a completed fit and the matching sealed PDF delivery before Proceed."""
     reason = str(hold.get("reason") or "")
@@ -1368,7 +1445,11 @@ def exit_check_action_blocks(
     if any(marker in reason for marker in ("stale_input:", "phc_no_update:", "phc_score_invalid:", "write_blocked:", "phc_round_missing:")):
         blocks[1]["elements"].pop(0)
     if step_s in ("hodo_hdprm", "hodo_t0"):
-        blocks.append(mip_web_link_block(int(run), mode="t0" if step_s == "hodo_t0" else "hdprm"))
+        mode = "t0" if step_s == "hodo_t0" else "hdprm"
+        if "write_blocked:" in reason and "channel needs_review" in reason:
+            blocks.append(channel_review_context(int(run), mode))
+        else:
+            blocks.append(mip_web_link_block(int(run), mode=mode))
     return blocks
 
 
