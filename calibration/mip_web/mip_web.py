@@ -23,7 +23,7 @@ import uproot
 
 PROJECT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT))
-from common.lib import config, fit_overrides, hodo_group, hodo_selection  # noqa: E402
+from common.lib import channel_flags, config, fit_overrides, hodo_group, hodo_selection, hodo_tuning  # noqa: E402
 from common.lib.calib_state_io import locked_path, write_json  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -47,6 +47,11 @@ class App:
         if mode not in ("hdprm", "t0"):
             raise ValueError("unknown Hodo tuning mode")
         self.run, self.particle, self.mode = int(run), particle, mode
+        self.detector = "BH2"
+        self.quantity = "t0" if mode == "t0" else "mip"
+        self.parameter_count = 3 if mode == "t0" else 4
+        self.unit = "ns" if mode == "t0" else "ADC channel"
+        self.allowed_functions = ["gaussian"] if mode == "t0" else ["mean", "auto", "gaussian", "landau"]
         self.expected_step = "hodo_t0" if mode == "t0" else "hodo_hdprm"
         self.stage_label = "T0 offset" if mode == "t0" else "HDPRM"
         self.binary = T0_BINARY if mode == "t0" else BINARY
@@ -64,6 +69,32 @@ class App:
         self.preview_lock = threading.Lock()
         self.cache = {}
         self.token = secrets.token_urlsafe(32)
+
+    def target_app(self, key):
+        return self
+
+    def targets(self):
+        return [{"detector": self.detector, "quantity": self.quantity, "ready": True,
+                 "label": "BH2 T0 offset" if self.mode == "t0" else "BH2 ADC MIP"}]
+
+    def channel_label(self, key):
+        segment, side = self.channel(key)
+        return f"BH2 seg{segment} {side}"
+
+    def bounds(self, key):
+        if self.mode != "t0":
+            return [0., 4096.]
+        segment, side = self.channel(key)
+        with uproot.open(self.fit_input()) as source:
+            edges = source[self.histogram_name(segment, side)].axis().edges()
+        used = (len(edges)-1)//3*3
+        return [float(edges[0]), float(edges[used])]
+
+    def write_blockers(self, doc):
+        return []
+
+    def clear_reviewed_flags(self, doc):
+        return None
 
     def fingerprint(self):
         resolved = self.root.resolve(strict=True)
@@ -159,6 +190,10 @@ class App:
         except (ValueError, OSError) as error:
             gate = {"hold_id": None, "reason": str(error)}
         return {"run": self.run, "particle": self.particle, "mode": self.mode,
+                "detector": self.detector, "quantity": self.quantity, "title": self.stage_label,
+                "parameter_count": self.parameter_count, "units": self.unit,
+                "allowed_functions": self.allowed_functions, "targets": self.targets(),
+                "channel_keys": self.channel_keys(),
                 "hodo_group": self.hodo_group["name"] if self.hodo_group else None,
                 "hodo_group_runs": list(self.hodo_group["runs"]) if self.hodo_group else [],
                 "input_root": str(self.root), "fit_root": str(self.fit_output()),
@@ -330,15 +365,17 @@ class App:
             doc = self.document()
             self.require_current(request, doc)
             key = request["key"]
-            self.channel(key)
-            result = self.automatic(key, doc["fingerprint"])
-            entry = fit_overrides.load(self.run).get("fit", {}).get("BH2", {}).get(self.mode, {}).get(key, {})
-            committed = entry.get(self.override_key, {}).get(self.particle)
-            automatic = self.initial_settings(result)
+            target = self.target_app(key)
+            target.channel(key)
+            result = target.automatic(key, doc["fingerprint"])
+            entry = fit_overrides.load(self.run).get("fit", {}).get(target.detector, {}).get(self.mode, {}).get(key, {})
+            committed = entry.get(target.override_key, {}).get(self.particle)
+            automatic = target.initial_settings(result)
             initial = doc["staged"].get(key, {}).get("settings") or committed or automatic
             self.require_current(request, self.document())
             return {**self.public(doc), "automatic": result, "initial": initial,
-                    "baseline": committed or automatic, "automatic_note": result["origin"]}
+                    "baseline": committed or automatic, "automatic_initial": automatic,
+                    "automatic_note": result["origin"]}
 
     def initial_settings(self, result):
         return {"parameters": result["parameters"], "range": result["range"],
@@ -349,25 +386,20 @@ class App:
             doc = self.document()
             self.require_current(request, doc)
             key = request["key"]
-            settings = self.validate_settings(request["settings"])
-            if self.mode == "t0":
-                segment, side = self.channel(key)
-                with uproot.open(self.fit_input()) as source:
-                    edges = source[self.histogram_name(segment, side)].axis().edges()
-                    used = (len(edges)-1)//3*3
-                    bounds = [float(edges[0]), float(edges[used])]
-                if not bounds[0] <= settings["range"][0] < settings["range"][1] <= bounds[1]:
-                    raise ValueError(f"T0のFit範囲は{bounds[0]}〜{bounds[1]} ns内で指定してください")
-            elif not 0 <= settings["range"][0] < settings["range"][1] <= 4096:
-                raise ValueError("Fit範囲はADCヒストグラム内（0–4096）で指定してください")
+            target = self.target_app(key)
+            target.channel(key)
+            settings = target.validate_settings(request["settings"])
+            bounds = target.bounds(key)
+            if not bounds[0] <= settings["range"][0] < settings["range"][1] <= bounds[1]:
+                raise ValueError(f"範囲はヒストグラム内（{bounds[0]}〜{bounds[1]} {target.unit}）で指定してください")
             if curve_only:
                 effective = dict(settings)
                 if effective["function"] == "auto":
                     effective["function"] = request.get("auto_function", "gaussian")
-                result = self.execute_preview(key, effective, curve_only=True)
+                result = target.execute_preview(key, effective, curve_only=True)
                 self.require_current(request, self.document())
                 return result
-            result = self.execute_preview(key, settings)
+            result = target.execute_preview(key, settings)
             if settings["function"] == "mean" and not (result.get("statistics") or {}).get("valid"):
                 result["success"] = False
             self.require_current(request, self.document())
@@ -389,7 +421,7 @@ class App:
             doc = self.document()
             self.require_current(request, doc)
             key = request["key"]
-            self.channel(key)
+            self.target_app(key).channel(key)
             if request.get("remove"):
                 doc["staged"].pop(key, None)
             else:
@@ -407,11 +439,12 @@ class App:
             self.require_current(request, doc)
             rows = []
             for key, row in doc["staged"].items():
-                entry = fit_overrides.load(self.run).get("fit", {}).get("BH2", {}).get(self.mode, {}).get(key, {})
-                before = entry.get(self.override_key, {}).get(self.particle)
+                target = self.target_app(key)
+                entry = fit_overrides.load(self.run).get("fit", {}).get(target.detector, {}).get(self.mode, {}).get(key, {})
+                before = entry.get(target.override_key, {}).get(self.particle)
                 if before is None:
-                    automatic = self.automatic(key, doc["fingerprint"])
-                    before = self.initial_settings(automatic)
+                    automatic = target.automatic(key, doc["fingerprint"])
+                    before = target.initial_settings(automatic)
                 after = row["settings"]
                 changes = []
                 for field in ("function", "range_mode", "range", "parameters"):
@@ -423,8 +456,9 @@ class App:
                                     changes.append([label, old, new])
                         else:
                             changes.append([field, before[field], after[field]])
-                rows.append({"key": key, "changes": changes, "statistics": row["result"].get("statistics")})
-            return {**self.public(doc), "rows": rows}
+                rows.append({"key": key, "label": target.channel_label(key), "detector": target.detector,
+                             "quantity": target.quantity, "changes": changes, "statistics": row["result"].get("statistics")})
+            return {**self.public(doc), "rows": rows, "write_blockers": self.write_blockers(doc)}
 
     def reopen_final_review(self, path, state, context):
         """An explicit Write reopens this unapproved final stage for refitting."""
@@ -451,7 +485,7 @@ class App:
 
     def write(self, request):
         # Keep settings and the replay receipt under the same cross-session lock.
-        with self.lock, locked_path(self.staging_path), locked_path(fit_overrides.overrides_path(self.run)):
+        with self.lock, locked_path(self.staging_path), locked_path(fit_overrides.overrides_path(self.run)), locked_path(channel_flags.flags_path(self.run)):
             doc = self.document()
             self.require_current(request, doc)
             if request.get("revision") != doc["revision"] or not doc["staged"]:
@@ -463,15 +497,21 @@ class App:
                     raise ValueError("承認待ちの状態が変わりました。確認画面を開き直してください")
                 if request.get("hold_id") != hold["id"]:
                     raise ValueError("承認待ちの対象が変わりました。確認画面を開き直してください")
+                blockers = self.write_blockers(doc)
+                if blockers:
+                    raise ValueError("未調整の要確認チャンネル: "+", ".join(blockers))
                 overrides = read_json(fit_overrides.overrides_path(self.run), fit_overrides.empty_doc())
-                channels = overrides.setdefault("fit", {}).setdefault("BH2", {}).setdefault(self.mode, {})
                 for key, row in doc["staged"].items():
-                    channels.setdefault(key, {}).setdefault(self.override_key, {})[self.particle] = self.validate_settings(row["settings"])
+                    target_app = self.target_app(key)
+                    target_app.channel(key)
+                    channels = overrides.setdefault("fit", {}).setdefault(target_app.detector, {}).setdefault(self.mode, {})
+                    channels.setdefault(key, {}).setdefault(target_app.override_key, {})[self.particle] = target_app.validate_settings(row["settings"])
                 target = fit_overrides.overrides_path(self.run)
                 if target.exists():
                     backup = self.work / (time.strftime("overrides_%Y%m%dT%H%M%S_") + secrets.token_hex(4) + ".json")
                     shutil.copy2(target, backup)
                 fit_overrides.save(self.run, overrides)
+                self.clear_reviewed_flags(doc)
                 doc["job"] = {"status": "running", "hold_id": hold["id"], "state_path": str(state_path),
                               "started_at": time.time(), "message": f"{self.stage_label}を再実行中。完了後にSlackの新しいQAで確認待ちになります"}
                 write_json(self.staging_path, doc)
@@ -491,6 +531,270 @@ class App:
                 return self.public(doc)
 
 
+
+
+
+class HodoApp(App):
+    """One detector view over a shared, source-bound HDPRM review document."""
+    def __init__(self, run, particle="Pi", detector="BH2", quantity="mip"):
+        detector, quantity = hodo_tuning.validate_target(detector, quantity)
+        super().__init__(run, particle, "hdprm")
+        self.detector, self.quantity = detector, quantity
+        self.generic_channel = (detector, quantity) != ("BH2", "mip")
+        self.parameter_count = hodo_tuning.parameter_count(quantity)
+        self.unit = hodo_tuning.units(quantity)
+        self.stage_label = detector+" "+hodo_tuning.QUANTITY_LABELS[quantity]
+        self.override_key = quantity+"_fit"
+        self.allowed_functions = (["gaussian"] if quantity == "tdc" else
+                                  ["gaussian", "landau", "mean"] if self.generic_channel and quantity == "mip" else
+                                  ["gaussian", "landau"] if self.generic_channel else
+                                  ["mean", "auto", "gaussian", "landau"])
+        self.binary = PROJECT/"bin"/hodo_tuning.BINARY_NAME if self.generic_channel else BINARY
+        self.validate_settings = (lambda settings: fit_overrides.validate_hdprm_fit(settings, quantity)) if self.generic_channel else fit_overrides.validate_mip_fit
+        self.work = self.work/detector/quantity
+        self.work.mkdir(parents=True, exist_ok=True)
+        self.peers = {}
+
+    def target_app(self, key):
+        detector, _segment, _side, quantity = hodo_tuning.parse_key(key)
+        if (detector, quantity) == (self.detector, self.quantity):
+            return self
+        identity = detector, quantity
+        if identity not in self.peers:
+            peer = HodoApp(self.run, self.particle, detector, quantity)
+            peer.preview_lock = self.preview_lock
+            self.peers[identity] = peer
+        return self.peers[identity]
+
+    def channel(self, key):
+        detector, segment, side, quantity = hodo_tuning.parse_key(key)
+        if (detector, quantity) != (self.detector, self.quantity):
+            raise ValueError("表示中の検出器・較正項目とチャンネルが異なります")
+        return segment, side
+
+    def channel_keys(self):
+        return [hodo_tuning.key(self.detector, segment, side, self.quantity)
+                for segment, side in hodo_tuning.channels(self.detector, self.quantity)]
+
+    def channel_label(self, key):
+        return hodo_tuning.label(key)
+
+    def fit_output(self):
+        return Path(config.OUTPUT_DIR)/"root"/f"run{self.run:05d}"/f"run{self.run:05d}_{self.detector}_HDPRM_{self.particle}.root"
+
+    def histogram_name(self, segment, side):
+        name = hodo_tuning.histogram(self.detector, segment, side, self.quantity)
+        # Cherenkov pedestals and TDC use the same all-event source as production.
+        return (name if self.detector in ("BAC", "KVC") else name+"_"+self.particle
+                if self.detector in ("SAC3", "SFV") else hodo_selection.histogram_name(name, self.run, self.particle))
+
+    def fingerprint(self):
+        resolved = self.root.resolve(strict=True)
+        stat = resolved.stat()
+        param = Path(config.PARAM_DIR)
+        paths = [fit_overrides.overrides_path(self.run),
+                 param/"HDPRM"/config.SUB_DIR/f"HodoParam_run{self.run:05d}_{self.particle}",
+                 param/"HDPHC"/config.SUB_DIR/f"HodoPHCParam_run{self.run:05d}_{self.particle}",
+                 param/"USER"/config.SUB_DIR/f"UserParam_run{self.run:05d}",
+                 BINARY, PROJECT/"bin"/hodo_tuning.BINARY_NAME,
+                 PROJECT/"common/include/params.h", hodo_selection.SELECTIONS]
+        results = []
+        for detector in hodo_tuning.DETECTOR_QUANTITIES:
+            f = Path(config.OUTPUT_DIR)/"root"/f"run{self.run:05d}"/f"run{self.run:05d}_{detector}_HDPRM_{self.particle}.root"
+            st = f.stat() if f.is_file() else None
+            results.append([str(f), st.st_size, st.st_mtime_ns] if st else [str(f), None])
+        record = [str(resolved), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns,
+                  [(str(path), digest(path)) for path in paths], results]
+        return hashlib.sha256(json.dumps(record).encode()).hexdigest()
+
+    def public(self, doc):
+        data = super().public(doc)
+        if self.detector in ("BAC", "KVC"):
+            data["input_selection"] = "All"
+        return data
+
+    def targets(self):
+        folder = Path(config.OUTPUT_DIR)/"root"/f"run{self.run:05d}"
+        return [{"detector": detector, "quantity": quantity,
+                 "label": detector+" "+hodo_tuning.QUANTITY_LABELS[quantity],
+                 "ready": (folder/f"run{self.run:05d}_{detector}_HDPRM_{self.particle}.root").is_file()}
+                for detector, quantities in hodo_tuning.DETECTOR_QUANTITIES.items() for quantity in quantities]
+
+    def fit_input(self):
+        if not self.generic_channel:
+            return super().fit_input()
+        result = self.fit_output()
+        if not result.is_file():
+            raise ValueError(f"{self.detector}の保存済み較正結果がありません")
+        hodo_selection.require_fit(result, self.run, self.particle)
+        source = self.root.resolve(strict=True)
+        stamp = source.stat()
+        token = f"{self.root.name}:{stamp.st_size}:{stamp.st_mtime_ns}"
+        manifests = []
+        for path in (self.base/"qa_manifests").glob("*.json"):
+            data = read_json(path, {})
+            meta = data.get("meta") or {}
+            if (meta.get("family") == "hodo" and meta.get("mode") == "hdprm"
+                    and meta.get("particle") == ("kaon" if self.particle == "K" else "pion")):
+                manifests.append(data)
+        latest = max(manifests, key=lambda row: str(row.get("finished_at") or ""), default=None)
+        if not latest or latest.get("input_token") != token:
+            raise ValueError("保存済みHDPRM QAと現在のHodo入力が一致しません。較正を再実行してから手直ししてください")
+        if self.hodo_group is not None:
+            expected = hodo_group.approval_scope(self.hodo_group)
+            if (latest.get("meta") or {}).get("hodo_group_scope") != expected:
+                raise ValueError("保存済みQAのHodoグループ対象が異なります")
+        if result.stat().st_mtime_ns < stamp.st_mtime_ns:
+            raise ValueError("保存済みfit結果よりHodo入力が新しくなっています")
+        with uproot.open(source) as root:
+            if any(self.histogram_name(segment, side) not in root
+                   for segment, side in hodo_tuning.channels(self.detector, self.quantity)):
+                raise ValueError(f"{self.detector} {self.quantity}の元ヒストグラムがありません")
+        return source
+
+    def bounds(self, key):
+        if not self.generic_channel:
+            return super().bounds(key)
+        segment, side = self.channel(key)
+        with uproot.open(self.fit_input()) as root:
+            edges = root[self.histogram_name(segment, side)].axis().edges()
+        return [float(edges[0]), float(edges[-1])]
+
+    def execute_preview(self, key, settings=None, curve_only=False):
+        if not self.generic_channel:
+            return super().execute_preview(key, settings, curve_only)
+        segment, side = self.channel(key)
+        identifier = secrets.token_hex(12)
+        output, settings_path = self.work/f"{identifier}.json", self.work/f"{identifier}.txt"
+        command = [str(self.binary), str(self.fit_input()), self.particle, self.detector,
+                   str(segment), side, self.quantity, str(output)]
+        if settings is not None:
+            settings_path.write_text(fit_overrides.hdprm_fit_line(key, self.particle, settings)+"\n")
+            if curve_only and settings["function"] != "mean":
+                command = [str(self.binary), "--curve", str(settings_path), key+":"+self.particle,
+                           str(output), self.quantity]
+            else:
+                command.append(str(settings_path))
+        environment = hodo_selection.environment(self.run, self.particle, detector=self.detector)
+        override = fit_overrides.flat_hdprm_fit_path(self.run)
+        if override.is_file():
+            environment["E72_HDPRM_FIT_OVERRIDE"] = str(override)
+        else:
+            environment.pop("E72_HDPRM_FIT_OVERRIDE", None)
+        try:
+            with self.preview_lock:
+                proc = subprocess.run(command, capture_output=True, text=True, env=environment, timeout=90)
+            if proc.returncode:
+                raise ValueError("Fit処理に失敗: "+(proc.stderr or proc.stdout)[-1200:])
+            result = read_json(output)
+            if not isinstance(result, dict):
+                raise ValueError("Fit結果を読み取れませんでした")
+            return result
+        finally:
+            output.unlink(missing_ok=True)
+            settings_path.unlink(missing_ok=True)
+
+    def automatic(self, key, fingerprint):
+        if not self.generic_channel:
+            return super().automatic(key, fingerprint)
+        cache_key = fingerprint, key
+        if cache_key not in self.cache:
+            committed = (fit_overrides.load(self.run).get("fit", {}).get(self.detector, {})
+                         .get("hdprm", {}).get(key, {}).get(self.override_key, {}).get(self.particle))
+            result = self.execute_preview(key, committed)
+            # Replay the actual committed model, or the original auto fit, on the QA input.
+            result["origin"] = ("保存済みQAと同じ入力・手直し条件で再fitした表示（パラメータ更新なし）" if committed else
+                                "保存済みQAと同じ入力に自動fitを適用した表示（パラメータ更新なし）")
+            if result.get("function") == "moments":
+                result["origin"] += "。従来処理は低統計のため平均・標準偏差による推定です（Gaussian Fitではありません）"
+            if result.get("function") == "mode":
+                result["origin"] += "。従来処理は平滑化した分布の最頻値を使っています（Fitではありません）"
+            if not result.get("success"):
+                result["curve"] = []
+                result["origin"] += "。ピーク未確定です。範囲と初期値を調整してFitしてください"
+            parameters, bounds = result.get("parameters"), result.get("range")
+            if (not isinstance(parameters, list) or len(parameters) != self.parameter_count
+                    or not np.all(np.isfinite(parameters)) or parameters[0] <= 0 or parameters[2] <= 0):
+                segment, side = self.channel(key)
+                with uproot.open(self.fit_input()) as root:
+                    values, edges = root[self.histogram_name(segment, side)].to_numpy()
+                width = max(float(edges[1]-edges[0]), (float(edges[-1])-float(edges[0]))*.01)
+                center = float((edges[:-1]+edges[1:])[int(np.argmax(values))]/2.)
+                result["parameters"] = [max(1., float(np.max(values))*width), center, width]+([0.] if self.parameter_count == 4 else [])
+                result.update(success=False, curve=[], status=-2, covariance=-1, ndf=0, unusable=True)
+            if not isinstance(bounds, list) or len(bounds) != 2 or not np.all(np.isfinite(bounds)) or bounds[0] >= bounds[1]:
+                result["range"] = self.bounds(key)
+            result.setdefault("function", "gaussian")
+            self.cache[cache_key] = result
+        return copy.deepcopy(self.cache[cache_key])
+
+    def initial_settings(self, result):
+        if not self.generic_channel:
+            return super().initial_settings(result)
+        return {"parameters": result["parameters"], "range": result["range"],
+                "function": result["function"] if result["function"] in self.allowed_functions else "gaussian",
+                "range_mode": "fixed"}
+
+    def overview(self, request):
+        if not self.generic_channel:
+            return super().overview(request)
+        with self.lock, locked_path(self.staging_path):
+            doc = self.document()
+            self.require_current(request, doc)
+            page = int(request.get("page", 0))
+            keys = self.channel_keys()
+            offset = page*12
+            if offset < 0 or offset >= len(keys):
+                raise ValueError("page is invalid")
+            flags = {hodo_tuning.review_flag_key(row): row
+                     for row in channel_flags.open_needs_review(self.run, mode="hdprm")}
+            channels = []
+            with uproot.open(self.fit_input()) as source:
+                for key in keys[offset:offset+12]:
+                    segment, side = self.channel(key)
+                    counts, edges = source[self.histogram_name(segment, side)].to_numpy()
+                    if not np.all(np.isfinite(counts)):
+                        raise ValueError("ヒストグラムに有限でない値があります")
+                    automatic = self.automatic(key, doc["fingerprint"])
+                    rebin = automatic.get("rebin", 1)
+                    if isinstance(rebin, bool) or not isinstance(rebin, int) or not 1 <= rebin <= len(counts):
+                        raise ValueError("Fit結果のrebinが不正です")
+                    used = len(counts)//rebin*rebin
+                    counts = counts[:used].reshape(-1, rebin).sum(axis=1)
+                    edges = edges[:used+1:rebin]
+                    channels.append({"key": key, "label": self.channel_label(key),
+                                     "x": (.5*(edges[:-1]+edges[1:])).tolist(), "counts": counts.tolist(),
+                                     "bounds": [float(edges[0]), float(edges[-1])],
+                                     "needs_review": key in flags,
+                                     "review_reason": (flags.get(key) or {}).get("reason", ""),
+                                     "automatic": automatic})
+            self.require_current(request, self.document())
+            return {**self.public(doc), "channels": channels, "pages": (len(keys)+11)//12}
+
+    def flags_to_resolve(self, doc):
+        rows, unresolved = [], []
+        for flag in channel_flags.open_needs_review(self.run, mode="hdprm"):
+            key = hodo_tuning.review_flag_key(flag)
+            staged = doc["staged"].get(key) if key else None
+            if not staged or not (staged.get("result") or {}).get("success"):
+                unresolved.append(str(flag.get("channel") or flag.get("det") or "?"))
+            else:
+                rows.append(flag)
+        return rows, unresolved
+
+    def write_blockers(self, doc):
+        return self.flags_to_resolve(doc)[1]
+
+    def clear_reviewed_flags(self, doc):
+        rows, unresolved = self.flags_to_resolve(doc)
+        if unresolved:
+            raise ValueError("未調整の要確認チャンネル: "+", ".join(unresolved))
+        for flag in rows:
+            channel_flags.clear_channel(
+                self.run, mode="hdprm", det=flag["det"], channel=flag["channel"],
+                reason="Web Write: successful manual fit on the reviewed QA input",
+                resolution="refit",
+            )
 
 class Portal:
     """Keep independent run/particle/stage workspaces behind one localhost endpoint."""
@@ -538,9 +842,34 @@ class Portal:
                          "hodo_group_runs": list(group["runs"]) if group else [],
                          "input_selection": hodo_selection.histogram_particle(run, match[3]),
                          "ready": readiness[0], "reason": readiness[1]})
-        return sorted(rows, key=lambda row: (-row["run"], row["particle"], row["mode"]))
+        generic_pattern = re.compile(r"run(\d{5})_([A-Z0-9]+)_HDPRM_(Pi|K)\.root")
+        for path in folder.glob("run*/run*.root"):
+            match = generic_pattern.fullmatch(path.name)
+            if not match or match[2] not in hodo_tuning.DETECTOR_QUANTITIES or match[2] == "BH2":
+                continue
+            run, detector, particle = int(match[1]), match[2], match[3]
+            if path.parent.name != "run"+match[1]:
+                continue
+            default_root = Path(config.DATA_DIR)/f"run{run:05d}_Hodo.root"
+            input_root, group = hodo_group.resolve_representative_input(run, default_root)
+            if not input_root.is_file():
+                continue
+            quantity = hodo_tuning.DETECTOR_QUANTITIES[detector][0]
+            rows.append({"run": run, "particle": particle, "mode": "hdprm",
+                         "detector": detector, "quantity": quantity,
+                         "target_label": detector+" HDPRM",
+                         "hodo_group": group["name"] if group else None,
+                         "hodo_group_runs": list(group["runs"]) if group else [],
+                         "input_selection": "All" if detector in ("BAC", "KVC") else hodo_selection.histogram_particle(run, particle),
+                         "ready": (PROJECT/"bin"/hodo_tuning.BINARY_NAME).is_file(),
+                         "reason": "" if (PROJECT/"bin"/hodo_tuning.BINARY_NAME).is_file() else "Hodo fit previewのビルドが必要"})
+        for row in rows:
+            row.setdefault("detector", "BH2")
+            row.setdefault("quantity", "t0" if row["mode"] == "t0" else "mip")
+            row.setdefault("target_label", "BH2 T0 offset" if row["mode"] == "t0" else "BH2 HDPRM")
+        return sorted(rows, key=lambda row: (-row["run"], row["particle"], row["mode"], row["detector"]))
 
-    def infer_particle(self, run, mode):
+    def infer_particle(self, run, mode, detector="BH2"):
         base = Path(config.OUTPUT_DIR) / "calib" / f"run{run:05d}"
         lane = base / "lanes/hodo/calib_dispatch_state.json"
         state = read_json(lane if lane.is_file() else base / "calib_dispatch_state.json", {})
@@ -548,7 +877,7 @@ class Portal:
         if state.get("calib_particle") in ("pion", "kaon") or plan.get("calib_particle") in ("pion", "kaon") or state.get("kaon") is True or plan.get("kaon") is True:
             from common.lib.calib_approval import particle_suffix
             return particle_suffix(state)[1]
-        kind = "T0_Offset" if mode == "t0" else "BH2_HDPRM"
+        kind = "T0_Offset" if mode == "t0" else detector+"_HDPRM"
         choices = [particle for particle in ("Pi", "K") if
                    (Path(config.OUTPUT_DIR) / "root" / f"run{run:05d}" / f"run{run:05d}_{kind}_{particle}.root").is_file()]
         if len(choices) == 1:
@@ -560,7 +889,7 @@ class Portal:
         raise ValueError("この段階の保存済みFit結果がありません。先に較正を実行してください")
 
     def resolve(self, query):
-        if any(len(query.get(key, [])) > 1 for key in ("run", "mode", "particle")):
+        if any(len(query.get(key, [])) > 1 for key in ("run", "mode", "particle", "detector", "quantity")):
             raise ValueError("対象の指定が重複しています")
         value = query.get("run", [str(self.default_run) if self.default_run is not None else ""])[0]
         if not re.fullmatch(r"\d{1,5}", value):
@@ -574,13 +903,22 @@ class Portal:
         if not input_root.is_file():
             label = "Hodo group ROOT" if group else "Hodo decode"
             raise ValueError(f"run{run:05d}の{label}がありません: {input_root}")
-        particle = query.get("particle", [None])[0] or self.infer_particle(run, mode)
+        detector = query.get("detector", ["BH2"])[0].upper()
+        quantity = query.get("quantity", [None])[0]
+        if mode == "t0":
+            if detector != "BH2" or quantity not in (None, "t0"):
+                raise ValueError("時間オフセット段階はBH2を選んでください")
+            quantity = "t0"
+        else:
+            quantity = quantity or hodo_tuning.DETECTOR_QUANTITIES.get(detector, ("",))[0]
+            hodo_tuning.validate_target(detector, quantity)
+        particle = query.get("particle", [None])[0] or self.infer_particle(run, mode, detector)
         if particle not in ("Pi", "K"):
             raise ValueError("粒子はPiまたはKを選んでください")
-        key = (run, particle, mode)
+        key = (run, particle, mode, detector, quantity)
         with self.lock:
             if key not in self.applications:
-                app = App(run, particle, mode)
+                app = HodoApp(run, particle, detector, quantity) if mode == "hdprm" else App(run, particle, mode)
                 app.preview_lock = self.preview_lock
                 self.applications[key] = app
             app = self.applications[key]
@@ -628,7 +966,7 @@ def handler(app=None, t0_app=None, portal=None):
                 path = urlparse(self.path).path
                 query = parse_qs(urlparse(self.path).query)
                 if portal is not None and path == "/portal-health":
-                    self.send({"service": "e72_calib_portal", "version": 1})
+                    self.send({"service": "e72_calib_portal", "version": 1, "features": ["detector_review"]})
                     return
                 if portal is not None and path == "/runs":
                     self.send({"runs": portal.available()})
@@ -651,7 +989,7 @@ def handler(app=None, t0_app=None, portal=None):
                 if urlparse(self.path).path == "/state":
                     self.send(app.state())
                 elif urlparse(self.path).path == "/":
-                    page = (HERE / "mip_web.html").read_text().replace("__TOKEN__", app.token).replace("__RUN__", str(app.run)).replace("__PARTICLE__", app.particle)
+                    page = (HERE / "mip_web.html").read_text().replace("__TOKEN__", app.token).replace("__RUN__", str(app.run)).replace("__PARTICLE__", app.particle).replace("__DETECTOR__", app.detector).replace("__QUANTITY__", app.quantity)
                     self.send(page.encode(), "text/html; charset=utf-8")
                 else:
                     self.send({"error": "not found"}, status=404)

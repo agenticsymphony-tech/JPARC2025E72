@@ -117,7 +117,10 @@ void analyze(TString path, TString particle){
         FitResult result;
         TString key;
         // -- UP -----
-        result = ana_helper::tdc_fit(h_sac3_tdc[0][i], c_sac3, nth_pad);
+        ana_helper::MipFitSettings fit_settings_1;
+        const bool has_fit_settings_1 = ana_helper::load_hdprm_fit_settings("sac3", i, "u", "tdc", particle.Data(), fit_settings_1);
+        result = ana_helper::tdc_fit(h_sac3_tdc[0][i], c_sac3, nth_pad,
+            has_fit_settings_1 ? &fit_settings_1 : nullptr);
         tdc_up.push_back(result);
         nth_pad++;
 
@@ -125,7 +128,11 @@ void analyze(TString path, TString particle){
         conf.hdprm_mip_range_left = ana_helper::hdprm_mip_left_override(
             key.Data(),
             param::hdprm_params.count(key.Data()) ? param::hdprm_params.at(key.Data())[0] : -1.0);
-        result = ana_helper::adc_fit(h_sac3_adc[0][i], c_sac3, nth_pad);
+        ana_helper::MipFitSettings mip_settings;
+        const bool has_mip_settings = ana_helper::load_hdprm_fit_settings("sac3", i, "u", "mip", particle.Data(), mip_settings);
+        ana_helper::MipFitState mip_fit_state;
+        result = ana_helper::adc_fit(h_sac3_adc[0][i], c_sac3, nth_pad, 1,
+            has_mip_settings ? &mip_settings : nullptr, has_mip_settings ? &mip_fit_state : nullptr);
         adc_up.push_back(result);
         nth_pad++;
     }

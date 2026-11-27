@@ -706,6 +706,8 @@ def build_subject(run: int, st: dict[str, Any]) -> dict[str, Any]:
         ],
         "missing": missing,
     }
+    if "d5" in families and st.get("d5_review_generation"):
+        subject["d5_review_generation"] = str(st["d5_review_generation"])
     if hodo_group_scope is not None:
         subject["hodo_group_scope"] = hodo_group_scope
     if "hodo" in families:
@@ -917,6 +919,8 @@ def awaiting_stage_summary(
     last_rc = st.get("rc")
     rc_s = str(last_rc) if last_rc is not None else "?"
     bits = [f"plan={plan_s}", f"last={last_step}", f"rc={rc_s}"]
+    if st.get("d5_repeat_round"):
+        bits.append(f"D5追加反復={int(st['d5_repeat_round'])}回目")
     sub = calib_progress.latest_substage(int(run))
     if isinstance(sub, dict) and sub.get("stage"):
         bits.append(f"stage={sub.get('stage')}")
@@ -972,6 +976,17 @@ def awaiting_title(run: int, st: dict[str, Any] | None = None) -> str:
 
 
 #_____________________________________________________________________________
+def can_repeat_d5_final(st: dict[str, Any] | None) -> bool:
+    """Only a completed D5 alignment review can request another alignment pass."""
+    state = st if isinstance(st, dict) else {}
+    return (
+        effective_status(state) == STATUS_AWAITING
+        and is_process_complete(state)
+        and str(state.get("step") or "") in _D5_PLAN_STEPS
+    )
+
+
+#_____________________________________________________________________________
 def awaiting_action_blocks(
     run: int, sha: str, st: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
@@ -984,7 +999,8 @@ def awaiting_action_blocks(
     )
     step_for_target = str((st or {}).get("step") or "")
     detail += "\n" + parameter_target_summary(lane_key, step_for_target, (st or {}).get("opts"))
-    approve_label = f"{scope} 承認"
+    repeat_d5 = can_repeat_d5_final(st)
+    approve_label = f"{scope} 承認して完了" if repeat_d5 else f"{scope} 承認"
     revoke_label = f"{scope} 承認取消"
     approve_confirm = {
         "title": {"type": "plain_text", "text": f"{scope} を最終承認"},
@@ -998,7 +1014,7 @@ def awaiting_action_blocks(
         "confirm": {"type": "plain_text", "text": "承認を取消"},
         "deny": {"type": "plain_text", "text": "戻る"},
     }
-    return [
+    blocks = [
         {
             "type": "section",
             "text": {
@@ -1033,6 +1049,27 @@ def awaiting_action_blocks(
             ],
         },
     ]
+
+    if repeat_d5:
+        blocks[0]["text"]["text"] += (
+            "\n承認して完了するか、現在の定数から位置合わせをもう1回実行するかを選んでください。"
+        )
+        blocks[1]["elements"][1] = {
+            "type": "button",
+            "action_id": "calib_d5_again",
+            "text": {"type": "plain_text", "text": f"{scope} 再度iter"},
+            "value": f"{run_s}:{sha}",
+            "confirm": {
+                "title": {"type": "plain_text", "text": f"{scope} を再度iter"},
+                "text": {"type": "mrkdwn", "text": (
+                    "このQAの最終承認は行わず、最後のD5位置合わせを現在の定数から再実行します。"
+                    "新しいQAを確認した後、改めて手動で承認してください。"
+                )},
+                "confirm": {"type": "plain_text", "text": "再度iter"},
+                "deny": {"type": "plain_text", "text": "戻る"},
+            },
+        }
+    return blocks
 
 
 #_____________________________________________________________________________
@@ -1281,7 +1318,7 @@ def step_gate_action_blocks(
 
 #_____________________________________________________________________________
 def mip_web_link_block(run: int, mode="hdprm") -> dict[str, Any]:
-    label = "BH2 T0 offset" if mode == "t0" else "BH2 ADC MIP"
+    label = "BH2 T0 offset" if mode == "t0" else "Hodo ADC/TDC（検出器を選択）"
     return {"type": "context", "elements": [{"type": "mrkdwn", "text": (
         f"{label}: <http://localhost:8767/?run={run}&mode={mode}|Webで手直し> · "
         "PCで先に `~/calib.sh` を起動し、このリンクを開いてください"
@@ -1302,6 +1339,20 @@ def channel_review_context(run: int, mode: str) -> dict[str, Any]:
     text += ("要確認フラグを確認・解除してから再実行してください。"
              "再実行だけではフラグは解除されません。"
              "決定できないチャンネルは、既存値を保持するか手直しするかの判断が必要です。")
+    if mode == "hdprm":
+        from . import hodo_tuning
+        links = []
+        for row in rows:
+            key = hodo_tuning.review_flag_key(row)
+            if not key:
+                continue
+            detector, _segment, _side, quantity = hodo_tuning.parse_key(key)
+            query = f"run={run}&mode=hdprm&detector={detector}&quantity={quantity}&channel={key}"
+            links.append(f"<http://localhost:8767/?{query}|{hodo_tuning.label(key)}>")
+        if links:
+            text += ("\n手直し: " + " · ".join(links[:12])
+                     + "\nPCで先に ~/calib.sh を起動してください。"
+                       "試fitに成功した条件を仮保存し、Writeで再実行します。新しいQAは改めて承認してください。")
     return {"type": "context", "elements": [{"type": "mrkdwn", "text": text}]}
 
 
@@ -1373,6 +1424,11 @@ def exit_check_action_blocks(
     value = f"{run_s}:{hold_s}" if hold_s else run_s
     lane_label = f"[{lane}] " if lane else ""
     detail = exit_check_detail(reason)
+    if step_s == "d5_pass":
+        detail += (
+            "\nこの周回は要確認として記録したまま次の周回へ進めます。"
+            "最後の周回なら最終QAに移ります。承認・収束扱いにはしません。"
+        )
     section = {
         "type": "section",
         "text": {
@@ -1421,14 +1477,20 @@ def exit_check_action_blocks(
                 {
                     "type": "button",
                     "action_id": "calib_step_proceed",
-                    "text": {"type": "plain_text", "text": "この段階を省略して次へ"},
+                    "text": {"type": "plain_text", "text": (
+                        "要確認を残して次へ" if step_s == "d5_pass"
+                        else "この段階を省略して次へ"
+                    )},
                     "style": "primary",
                     "value": value,
                 },
                 {
                     "type": "button",
                     "action_id": "calib_step_refit",
-                    "text": {"type": "plain_text", "text": "手直ししてやり直し"},
+                    "text": {"type": "plain_text", "text": (
+                        "この周回を再実行" if step_s == "d5_pass"
+                        else "手直ししてやり直し"
+                    )},
                     "value": value,
                 },
                 {

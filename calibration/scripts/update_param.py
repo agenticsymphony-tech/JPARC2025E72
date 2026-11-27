@@ -137,6 +137,7 @@ def _hdprm_channels_cleared_by_user(run, det, labels):
         and row.get("family") == "hodo"
         and row.get("source") == "human"
         and row.get("status") == "cleared"
+        and row.get("resolution") != "refit"
         for label in labels
     )
 
@@ -179,6 +180,19 @@ def collect_hdprm(a, pf):
     found = fresh_outputs(a.run, [(d, d, "HDPRM", a.suffix) for d in dets], [decode(a.run, "Hodo")])
     data = {}
     for det, path in found.items():
+        from common.lib import hodo_tuning
+        import uproot
+        with uproot.open(path) as output:
+            failed = hodo_tuning.manual_fit_failures(
+                a.run, det, a.suffix, output["tree"].arrays(library="np"),
+            )
+        if failed:
+            reason = "write_blocked: manual HDPRM fit not adopted: "+", ".join(failed)
+            calib_anomaly.remember_check_reason(a.run, reason)
+            calib_anomaly.dump_candidates(
+                a.run, calib_anomaly.candidates_payload("hodo", "hdprm", det, failed, reason),
+            )
+            return {}, [conv.SETTLED]
         if _hdprm_skip_anomaly(a, det, path):
             return {}, [conv.SETTLED]
         d = update_hdprm.make_dictdata(str(path), det, run=a.run)

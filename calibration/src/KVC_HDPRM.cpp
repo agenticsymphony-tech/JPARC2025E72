@@ -161,14 +161,24 @@ analyze(
 
             const auto& fit_segs = param::kvc_sum_pedestal_fit_segs;
             Bool_t use_mode = (j == 4) && std::find(fit_segs.begin(), fit_segs.end(), i) == fit_segs.end();
-            FitResult aRes = use_mode ? ana_helper::pedestal_mode(h_adc[j][i], c_kvc, nth_pad)
-                                      : ana_helper::pedestal_fit(h_adc[j][i], c_kvc, nth_pad);
+            ana_helper::MipFitSettings pedestal_settings;
+            const bool has_pedestal_settings = ana_helper::load_hdprm_fit_settings(
+                "kvc", i, suffix[j], "pedestal", particle.Data(), pedestal_settings);
+            FitResult aRes = has_pedestal_settings
+                ? ana_helper::pedestal_fit(h_adc[j][i], c_kvc, nth_pad, &pedestal_settings)
+                : (use_mode ? ana_helper::pedestal_mode(h_adc[j][i], c_kvc, nth_pad)
+                            : ana_helper::pedestal_fit(h_adc[j][i], c_kvc, nth_pad));
+            if (has_pedestal_settings) aRes.additional = {aRes.fit_valid ? 1.0 : 0.0};
             adc_res[i].push_back(aRes);
             nth_pad++;
         }
 
         // -- TDC Fit --
-        FitResult tRes = ana_helper::kvc_tdc_fit(h_tdc[i], c_kvc, nth_pad);
+        ana_helper::MipFitSettings tdc_settings;
+        const bool has_tdc_settings = ana_helper::load_hdprm_fit_settings(
+            "kvc", i, "s", "tdc", particle.Data(), tdc_settings);
+        FitResult tRes = ana_helper::kvc_tdc_fit(h_tdc[i], c_kvc, nth_pad,
+            has_tdc_settings ? &tdc_settings : nullptr);
         tdc_res.push_back(tRes);
         nth_pad++;
 

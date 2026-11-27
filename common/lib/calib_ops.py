@@ -26,7 +26,7 @@ OPS = (
     "status", "stop", "resume", "approve", "revoke",
     "hold", "decide", "hdphc-again", "flag", "clear",
     "proceed", "retry", "resi-again", "gate-stop",
-    "phc-go", "phc-range", "phc-finish",
+    "phc-go", "phc-range", "phc-finish", "d5-again",
 )
 DECIDE_ACTIONS = ("refit", "continue", "resi-again")
 DEDUP_SECONDS = 5
@@ -34,6 +34,7 @@ USAGE = (
     "usage: /calib status|stop|resume|approve|revoke|hdphc-again <run> | "
     "hold <run> <reason...> | decide <run> refit|continue|resi-again | "
     "proceed|retry|resi-again|gate-stop|phc-finish <run> | "
+    "d5-again <run:subject_sha> | "
     "phc-range <run> <det> <first> <last> | phc-go <run> | "
     "flag <run> <mode> <det> <channel> <reason...> | "
     "clear <run> <mode> <det> <channel>"
@@ -188,7 +189,7 @@ def parse_calib_text(
         return None, None, USAGE, {}
     token = parts[1]
     extras: dict[str, Any] = {}
-    if op in ("approve", "revoke") and ":" in token:
+    if op in ("approve", "revoke", "d5-again") and ":" in token:
         run_s, sha = token.split(":", 1)
         try:
             run = int(run_s)
@@ -539,6 +540,34 @@ def run_dispatch(
         return False, (
             f"no session YAML for run{run:05d}: {yml.name} "
             f"(run calib_session.py init first)"
+        )
+
+    if command == "d5-again":
+        if not subject_sha:
+            return False, "d5-again requires the latest final-QA button (run:subject_sha)"
+        try:
+            sys.path.insert(0, str(DISPATCH_SCRIPT.parent))
+            import calib_dispatch as cd
+            state, repeat_lane = cd.apply_d5_again(
+                run, subject_sha, user_id=user_id,
+            )
+        except SystemExit as exc:
+            return False, f"d5-again refused (exit={exc.code}); use the latest final QA"
+        except Exception as exc:
+            return False, f"d5-again failed: {type(exc).__name__}: {exc}"
+        ok, message = run_dispatch(
+            "resume", run, background_resume=background_resume,
+            timeout_s=timeout_s, user_id=user_id, lane=repeat_lane or None,
+        )
+        prefix = f"D5追加反復{state.get('d5_repeat_round', 1)}回目"
+        if not ok:
+            return False, (
+                f"{prefix}を準備しましたが再開できませんでした: {message}。"
+                "停止状態から明示的にresumeしてください。最終承認はしていません。"
+            )
+        return True, (
+            f"{prefix}を開始します。現在の定数から最後の位置合わせを再実行し、"
+            f"新しいQAで改めて手動承認を待ちます。{message}"
         )
 
     if command == "phc-finish":

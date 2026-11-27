@@ -148,7 +148,10 @@ void analyze(TString path, TString particle){
         FitResult result;
         TString key;
         // -- UP -----
-        result = ana_helper::tdc_fit(h_bh2_tdc[0][i], c_bh2, nth_pad);
+        ana_helper::MipFitSettings tdc_up_settings;
+        const bool has_tdc_up_settings = ana_helper::load_hdprm_fit_settings("bh2", i, "u", "tdc", particle.Data(), tdc_up_settings);
+        result = ana_helper::tdc_fit(h_bh2_tdc[0][i], c_bh2, nth_pad,
+            has_tdc_up_settings ? &tdc_up_settings : nullptr);
         tdc_up.push_back(result);
         nth_pad++;
 
@@ -158,7 +161,9 @@ void analyze(TString path, TString particle){
             param::hdprm_params.count(key.Data()) ? param::hdprm_params.at(key.Data())[0] : -1.0);
         {
             ana_helper::MipFitSettings settings;
-            bool has_settings = ana_helper::load_mip_settings(std::string(key.Data()) + ":" + particle.Data(), settings);
+            bool has_settings = ana_helper::load_hdprm_fit_settings("bh2", i, "u", "mip", particle.Data(), settings);
+            if (!has_settings)
+                has_settings = ana_helper::load_mip_settings(std::string(key.Data()) + ":" + particle.Data(), settings);
             result = ana_helper::adc_fit(h_bh2_adc[0][i], c_bh2, nth_pad, n_rebin,
                 has_settings ? &settings : nullptr, &mip_states[0][i]);
             if (has_settings && !mip_states[0][i].success)
@@ -168,7 +173,10 @@ void analyze(TString path, TString particle){
         nth_pad++;
 
         // -- DOWN -----
-        result = ana_helper::tdc_fit(h_bh2_tdc[1][i], c_bh2, nth_pad);
+        ana_helper::MipFitSettings tdc_down_settings;
+        const bool has_tdc_down_settings = ana_helper::load_hdprm_fit_settings("bh2", i, "d", "tdc", particle.Data(), tdc_down_settings);
+        result = ana_helper::tdc_fit(h_bh2_tdc[1][i], c_bh2, nth_pad,
+            has_tdc_down_settings ? &tdc_down_settings : nullptr);
         tdc_down.push_back(result);
         nth_pad++;
 
@@ -178,7 +186,9 @@ void analyze(TString path, TString particle){
             param::hdprm_params.count(key.Data()) ? param::hdprm_params.at(key.Data())[0] : -1.0);
         {
             ana_helper::MipFitSettings settings;
-            bool has_settings = ana_helper::load_mip_settings(std::string(key.Data()) + ":" + particle.Data(), settings);
+            bool has_settings = ana_helper::load_hdprm_fit_settings("bh2", i, "d", "mip", particle.Data(), settings);
+            if (!has_settings)
+                has_settings = ana_helper::load_mip_settings(std::string(key.Data()) + ":" + particle.Data(), settings);
             result = ana_helper::adc_fit(h_bh2_adc[1][i], c_bh2, nth_pad, n_rebin,
                 has_settings ? &settings : nullptr, &mip_states[1][i]);
             if (has_settings && !mip_states[1][i].success)

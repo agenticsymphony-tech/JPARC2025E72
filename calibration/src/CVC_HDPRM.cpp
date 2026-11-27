@@ -137,7 +137,10 @@ void analyze(TString path, TString particle){
         FitResult result;
         TString key;
         // -- UP -----
-        result = ana_helper::tdc_fit(h_cvc_tdc[0][i], c_cvc, nth_pad);
+        ana_helper::MipFitSettings tdc_up_settings;
+        const bool has_tdc_up_settings = ana_helper::load_hdprm_fit_settings("cvc", i, "u", "tdc", particle.Data(), tdc_up_settings);
+        result = ana_helper::tdc_fit(h_cvc_tdc[0][i], c_cvc, nth_pad,
+            has_tdc_up_settings ? &tdc_up_settings : nullptr);
         tdc_up.push_back(result);
         nth_pad++;
 
@@ -145,12 +148,20 @@ void analyze(TString path, TString particle){
         conf.hdprm_mip_range_left = ana_helper::hdprm_mip_left_override(
             key.Data(),
             param::hdprm_params.count(key.Data()) ? param::hdprm_params.at(key.Data())[0] : -1.0);
-        result = ana_helper::adc_fit(h_cvc_adc[0][i], c_cvc, nth_pad);
+        ana_helper::MipFitSettings mip_up_settings;
+        const bool has_mip_up_settings = ana_helper::load_hdprm_fit_settings("cvc", i, "u", "mip", particle.Data(), mip_up_settings);
+        ana_helper::MipFitState mip_up_fit_state;
+        result = ana_helper::adc_fit(h_cvc_adc[0][i], c_cvc, nth_pad, 1,
+            has_mip_up_settings ? &mip_up_settings : nullptr,
+            has_mip_up_settings ? &mip_up_fit_state : nullptr);
         adc_up.push_back(result);
         nth_pad++;
 
         // -- DOWN -----
-        result = ana_helper::tdc_fit(h_cvc_tdc[1][i], c_cvc, nth_pad);
+        ana_helper::MipFitSettings tdc_down_settings;
+        const bool has_tdc_down_settings = ana_helper::load_hdprm_fit_settings("cvc", i, "d", "tdc", particle.Data(), tdc_down_settings);
+        result = ana_helper::tdc_fit(h_cvc_tdc[1][i], c_cvc, nth_pad,
+            has_tdc_down_settings ? &tdc_down_settings : nullptr);
         tdc_down.push_back(result);
         nth_pad++;
 
@@ -158,9 +169,14 @@ void analyze(TString path, TString particle){
         conf.hdprm_mip_range_left = ana_helper::hdprm_mip_left_override(
             key.Data(),
             param::hdprm_params.count(key.Data()) ? param::hdprm_params.at(key.Data())[0] : -1.0);
-        result = ana_helper::adc_fit(h_cvc_adc[1][i], c_cvc, nth_pad);
+        ana_helper::MipFitSettings mip_down_settings;
+        const bool has_mip_down_settings = ana_helper::load_hdprm_fit_settings("cvc", i, "d", "mip", particle.Data(), mip_down_settings);
+        ana_helper::MipFitState mip_down_fit_state;
+        result = ana_helper::adc_fit(h_cvc_adc[1][i], c_cvc, nth_pad, 1,
+            has_mip_down_settings ? &mip_down_settings : nullptr,
+            has_mip_down_settings ? &mip_down_fit_state : nullptr);
         adc_down.push_back(result);
-        nth_pad++;        
+        nth_pad++;
     }
     c_cvc->Print(pdf_path);
     c_cvc->Print(pdf_path + "]"); // end

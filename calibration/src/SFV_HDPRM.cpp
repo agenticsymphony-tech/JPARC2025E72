@@ -113,7 +113,10 @@ void analyze(TString path, TString particle){
         FitResult result;
         TString key;
         // -- UP -----
-        result = ana_helper::tdc_fit(h_sfv_tdc[0][i], c_sfv, nth_pad);
+        ana_helper::MipFitSettings fit_settings;
+        const bool has_fit_settings = ana_helper::load_hdprm_fit_settings("sfv", i, "u", "tdc", particle.Data(), fit_settings);
+        result = ana_helper::tdc_fit(h_sfv_tdc[0][i], c_sfv, nth_pad,
+            has_fit_settings ? &fit_settings : nullptr);
         tdc_up.push_back(result);
         nth_pad++;
     }

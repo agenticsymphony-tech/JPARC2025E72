@@ -67,7 +67,7 @@ def handle_calib_request(bot_cfg, user_id, channel_id, text):
     request_key = hashlib.sha256(json.dumps(extras, sort_keys=True).encode()).hexdigest()
     lock_context = (
         calib_ops.locked_path(calib_ops.ops_state_path(run))
-        if op == "resume" else nullcontext()
+        if op in ("resume", "approve", "revoke", "d5-again") else nullcontext()
     )
     with lock_context:
         dup, dup_msg = calib_ops.check_dedup(
@@ -225,6 +225,7 @@ def build_app(bot_cfg):
                     "resi-again": "resiからもう一回", "gate-stop": "一時停止", "phc-go": "範囲を確定して再実行",
                     "phc-finish": "最良値を採用して終了",
                     "approve": "最終承認", "revoke": "承認を取り消す",
+                    "d5-again": "D5を再度iter",
                 }
                 selected_label = clicked_label or labels.get(op, op)
                 result = f"*run{int(value.split(':')[0]):05d}* 【選択済み】{selected_label}"
@@ -239,6 +240,8 @@ def build_app(bot_cfg):
                         result += "\n対象: " + context[0]
                 if op == "phc-finish":
                     result += "\n反復を終了し、最良ラウンドの採用と採用後QAを行います。最終承認はQA確認後に別途行ってください。"
+                elif op == "d5-again":
+                    result += "\n現在の定数からD5位置合わせを再実行します。新しいQAが出るまで承認は行いません。"
                 elif op == "resi-again":
                     result += "\nresiから再decodeして反復します。T0・driftは繰り返しません。"
                 elif op == "proceed" and selected_label == "もう1回だけ回して再判定":
@@ -265,6 +268,7 @@ def build_app(bot_cfg):
 
     app.action("calib_approve_run")(_button_action("approve"))
     app.action("calib_revoke_run")(_button_action("revoke"))
+    app.action("calib_d5_again")(_button_action("d5-again"))
     app.action("calib_step_proceed")(_button_action("proceed"))
     app.action("calib_step_refit")(_button_action("retry"))
     app.action("calib_step_resi_again")(_button_action("resi-again"))

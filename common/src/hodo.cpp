@@ -77,11 +77,38 @@ namespace ana_helper {
     }
 
     // ____________________________________________________________________________________________
-    FitResult tdc_fit(TH1D *h, TCanvas *c, Int_t n_c) {
+    FitResult tdc_fit(TH1D *h, TCanvas *c, Int_t n_c,
+                      const MipFitSettings* settings, MipFitState* fit_state) {
         Config& conf = Config::getInstance();
 
         c->cd(n_c);
         gPad->SetLogy(1);
+        if (settings) {
+            MipFitState state;
+            TF1* fitted = fit_manual_t0(h, *settings, state);
+            FitResult result;
+            for (int i = 0; i < 3; ++i) {
+                result.par.push_back(fitted->GetParameter(i));
+                result.err.push_back(fitted->GetParError(i));
+            }
+            result.chi_square = state.chi_square;
+            result.ndf = state.ndf;
+            result.migrad_stats = state.status;
+            result.covariance_status = state.covariance;
+            result.fit_valid = state.success;
+            result.fit_method = state.success ? "gaussian" : "invalid";
+            h->GetXaxis()->SetRangeUser(settings->lower, settings->upper);
+            h->Draw();
+            fitted->DrawCopy("same");
+            TLine* line = new TLine(result.par[1], 0., result.par[1], h->GetMaximum());
+            line->SetLineStyle(2);
+            line->SetLineColor(kRed);
+            line->Draw("same");
+            c->Update();
+            if (fit_state) *fit_state = state;
+            delete fitted;
+            return result;
+        }
         std::vector<Double_t> par, err;
         TString fit_option = h->GetMaximum() > 500.0 ? "0QEMR" : "0QEMRL";
         FitResult result;
@@ -133,6 +160,8 @@ namespace ana_helper {
             result.ndf = f_fit->GetNDF();
             set_fit_result(result, f_fit, int(fitted),
                            fitted.Get() ? fitted->CovMatrixStatus() : -1, "gaussian");
+            if (fit_state) *fit_state = describe_mip_fit(f_fit, int(fitted),
+                fitted.Get() ? fitted->CovMatrixStatus() : -1);
 
             // -- draw figure -----
             h->GetXaxis()->SetRangeUser(
@@ -157,6 +186,15 @@ namespace ana_helper {
             result.fit_valid = evnum_within_range > 0.0
                 && std::isfinite(result.par[1]) && std::isfinite(result.par[2])
                 && result.par[2] >= 0.0;
+            if (fit_state) {
+                fit_state->parameters = {{evnum_within_range, result.par[1], result.par[2], 0.}};
+                fit_state->lower = result.par[1] - 15.0*result.par[2];
+                fit_state->upper = result.par[1] + 15.0*result.par[2];
+                fit_state->status = -1;
+                fit_state->covariance = -1;
+                fit_state->function = "moments";
+                fit_state->success = result.fit_valid;
+            }
 
             // -- draw figure -----
             h->GetXaxis()->SetRangeUser(
@@ -235,14 +273,54 @@ namespace ana_helper {
         line->Draw("same");
     }
 
-    FitResult kvc_tdc_fit(TH1D *h, TCanvas *c, Int_t n_c) {
+    FitResult kvc_tdc_fit(TH1D *h, TCanvas *c, Int_t n_c,
+                          const MipFitSettings* settings, MipFitState* fit_state) {
         Config& conf = Config::getInstance();
         c->cd(n_c);
         gPad->SetLogy(1);
+        if (settings) {
+            MipFitState state;
+            TF1* fitted = fit_manual_t0(h, *settings, state);
+            FitResult result;
+            for (int i = 0; i < 3; ++i) {
+                result.par.push_back(fitted->GetParameter(i));
+                result.err.push_back(fitted->GetParError(i));
+            }
+            result.chi_square = state.chi_square;
+            result.ndf = state.ndf;
+            result.migrad_stats = state.status;
+            result.covariance_status = state.covariance;
+            result.fit_valid = state.success;
+            result.fit_method = state.success ? "gaussian" : "invalid";
+            result.additional = {state.success ? 1.0 : 0.0};
+            h->GetXaxis()->SetRangeUser(settings->lower, settings->upper);
+            h->Draw();
+            fitted->DrawCopy("same");
+            TLine* line = new TLine(result.par[1], 0., result.par[1], h->GetMaximum());
+            line->SetLineStyle(2);
+            line->SetLineColor(kRed);
+            line->Draw("same");
+            c->Update();
+            if (fit_state) *fit_state = state;
+            delete fitted;
+            return result;
+        }
         auto range = conf.tdc_search_range[conf.detector.Data()];
         Double_t seed = kvc_tdc_seed(h, range.first, range.second);
         Double_t n = h->Integral(h->FindBin(seed - kvc_tdc_count_window), h->FindBin(seed + kvc_tdc_count_window));
-        if (n < kvc_tdc_min_count) return kvc_tdc_low_stat(h, seed, n);
+        if (n < kvc_tdc_min_count) {
+            FitResult result = kvc_tdc_low_stat(h, seed, n);
+            if (fit_state) {
+                fit_state->parameters = {{n, seed, 0., 0.}};
+                fit_state->lower = seed - 15.0*kvc_tdc_seed_sigma;
+                fit_state->upper = seed + 15.0*kvc_tdc_seed_sigma;
+                fit_state->status = result.migrad_stats;
+                fit_state->covariance = result.covariance_status;
+                fit_state->function = "seed_fallback";
+                fit_state->success = false;
+            }
+            return result;
+        }
 
         Double_t mu = seed, sigma = kvc_tdc_seed_sigma;
         TF1 *f_fit = new TF1(Form("gaus_%s", h->GetName()), "gausn", mu - 1.5*sigma, mu + 2.0*sigma);
@@ -264,6 +342,8 @@ namespace ana_helper {
         result.chi_square = f_fit->GetChisquare();
         result.ndf = f_fit->GetNDF();
         set_fit_result(result, f_fit, int(fitted), fitted.Get() ? fitted->CovMatrixStatus() : -1, "gaussian");
+        if (fit_state) *fit_state = describe_mip_fit(f_fit, int(fitted),
+            fitted.Get() ? fitted->CovMatrixStatus() : -1);
         kvc_tdc_draw(h, f_fit, mu, sigma);
         c->Update();
         return result;
@@ -285,8 +365,9 @@ namespace ana_helper {
 
     // ____________________________________________________________________________________________
     FitResult adc_fit(TH1D *h, TCanvas *c, Int_t n_c, Int_t n_rebin,
-                      const MipFitSettings* settings, MipFitState* mip_state) {
+                      const MipFitSettings* settings, MipFitState* mip_state, MipFitState* preview_state) {
         Config& conf = Config::getInstance();
+        MipFitState* state_output = mip_state ? mip_state : preview_state;
         h = (TH1D*)h->Rebin(n_rebin, h->GetName());
 
         c->cd(n_c);
@@ -350,7 +431,7 @@ namespace ana_helper {
                 automatic_range ? mip_range_left : settings->lower,
                 automatic_range ? statistics_right : settings->upper,
                 automatic_range ? adc_mip_qlo : 0., automatic_range ? adc_mip_qhi : 1.);
-            if (!summary.valid && !mip_state)
+            if (!summary.valid && !state_output)
                 throw std::runtime_error("MIP statistics range is empty; calibration constants were not updated");
             result.par.push_back(summary.selected_entries);
             result.err.push_back(0.);
@@ -358,16 +439,15 @@ namespace ana_helper {
             result.err.push_back(summary.error);
             result.par.push_back(std::max(1., summary.error*std::sqrt(summary.selected_entries)));
             result.err.push_back(0.);
-            if (mip_state) {
-                mip_state->parameters = settings->parameters;
-                mip_state->lower = summary.lower;
-                mip_state->upper = summary.upper;
-                mip_state->function = "mean";
-                mip_state->statistics = summary;
-                mip_state->status = summary.valid ? 0 : -1;
-                mip_state->success = summary.valid;
-                mip_state->status = -1;
-                mip_state->covariance = -1;
+            if (state_output) {
+                state_output->parameters = settings->parameters;
+                state_output->lower = summary.lower;
+                state_output->upper = summary.upper;
+                state_output->function = "mean";
+                state_output->statistics = summary;
+                state_output->success = summary.valid;
+                state_output->status = -1;
+                state_output->covariance = -1;
             }
             result.migrad_stats = -1;
             result.fit_method = "quantile_mean";
@@ -390,8 +470,8 @@ namespace ana_helper {
             h->GetXaxis()->UnZoom();
             MipFitState fitted_state;
             TF1* fitted = fit_manual_mip(h, *settings, fitted_state);
-            if (mip_state) *mip_state = fitted_state;
-            if (!fitted_state.success && !mip_state) {
+            if (state_output) *state_output = fitted_state;
+            if (!fitted_state.success && !state_output) {
                 delete fitted;
                 throw std::runtime_error("manual MIP fit failed; calibration constants were not updated");
             }
@@ -539,7 +619,7 @@ namespace ana_helper {
                 h->Draw();
                 f_fit_mip_g->SetNpx(1000);
                 f_fit_mip_g->Draw("same");
-                if (mip_state) *mip_state = describe_mip_fit(f_fit_mip_g, fit_status_g, covariance_g);
+                if (state_output) *state_output = describe_mip_fit(f_fit_mip_g, fit_status_g, covariance_g);
                 set_peak_fit_result(result, f_fit_mip_g, fit_status_g, covariance_g, "gaussian");
                 result.chi_square = chi_square_g;
                 delete f_fit_mip_l;
@@ -559,7 +639,7 @@ namespace ana_helper {
                 h->Draw();
                 f_fit_mip_l->SetNpx(1000);
                 f_fit_mip_l->Draw("same");
-                if (mip_state) *mip_state = describe_mip_fit(f_fit_mip_l, fit_status_l, covariance_l);
+                if (state_output) *state_output = describe_mip_fit(f_fit_mip_l, fit_status_l, covariance_l);
                 set_peak_fit_result(result, f_fit_mip_l, fit_status_l, covariance_l, "landau");
                 result.chi_square = chi_square_l;
                 delete f_fit_mip_g;
@@ -581,15 +661,15 @@ namespace ana_helper {
             result.par.push_back(h->GetStdDev());
             result.err.push_back(h->GetStdDevError());
 
-            if (mip_state) {
-                mip_state->parameters = {{std::max(1., evnum_within_range*h->GetBinWidth(1)),
+            if (state_output) {
+                state_output->parameters = {{std::max(1., evnum_within_range*h->GetBinWidth(1)),
                     result.par[4], std::max(1., conf.hdprm_typical_value.par[5]), 0.}};
-                mip_state->lower = std::max(mip_range_left, result.par[4] - 1.8*mip_state->parameters[2]);
-                mip_state->upper = std::min(h->GetXaxis()->GetXmax(), result.par[4] + 2.2*mip_state->parameters[2]);
-                mip_state->function = "mean";
-                mip_state->statistics = summarize_mip_statistics(h, mip_range_left, window_right, adc_mip_qlo, adc_mip_qhi);
-                mip_state->status = -1;
-                mip_state->covariance = -1;
+                state_output->lower = std::max(mip_range_left, result.par[4] - 1.8*state_output->parameters[2]);
+                state_output->upper = std::min(h->GetXaxis()->GetXmax(), result.par[4] + 2.2*state_output->parameters[2]);
+                state_output->function = "mean";
+                state_output->statistics = summarize_mip_statistics(h, mip_range_left, window_right, adc_mip_qlo, adc_mip_qhi);
+                state_output->status = -1;
+                state_output->covariance = -1;
             }
             result.migrad_stats = -1;
             result.fit_method = "quantile_mean";
@@ -1433,11 +1513,36 @@ namespace ana_helper {
     }
 
     // ____________________________________________________________________________________________
-    FitResult pedestal_fit(TH1D *h, TCanvas *c, Int_t n_c) {
+    FitResult pedestal_fit(TH1D *h, TCanvas *c, Int_t n_c,
+                           const MipFitSettings* settings, MipFitState* fit_state) {
         Config& conf = Config::getInstance();
 
         c->cd(n_c);
         gPad->SetLogy(1);
+        if (settings) {
+            MipFitState state;
+            TF1* fitted = fit_manual_mip(h, *settings, state);
+            FitResult result;
+            for (int i = 0; i < 4; ++i) {
+                result.par.push_back(fitted->GetParameter(i));
+                result.err.push_back(fitted->GetParError(i));
+            }
+            if (state.function == "landau")
+                result.par[1] = fitted->GetMaximumX(state.lower, state.upper);
+            result.chi_square = state.chi_square;
+            result.ndf = state.ndf;
+            result.migrad_stats = state.status;
+            result.covariance_status = state.covariance;
+            result.fit_valid = state.success;
+            result.fit_method = state.success ? state.function : "invalid";
+            h->GetXaxis()->SetRangeUser(state.lower, state.upper);
+            h->Draw();
+            fitted->DrawCopy("same");
+            if (fit_state) *fit_state = state;
+            delete fitted;
+            c->Update();
+            return result;
+        }
         std::vector<Double_t> par, err;
 
         h->GetXaxis()->SetRangeUser(
@@ -1513,6 +1618,7 @@ namespace ana_helper {
         result.covariance_status = selected_covariance;
         result.fit_valid = selected_valid;
         result.fit_method = selected_valid ? selected_method : "invalid";
+        if (fit_state) *fit_state = describe_mip_fit(f_best, selected_status, selected_covariance);
         
         // Use actual maximum of the function as the representative peak (user suggestion)
         result.par[1] = f_best->GetMaximumX(fit_min, fit_max);
@@ -1542,11 +1648,36 @@ namespace ana_helper {
 
 
     // ____________________________________________________________________________________________
-    FitResult bht_tot_fit(TH1D *h, TCanvas *c, Int_t n_c) {
+    FitResult bht_tot_fit(TH1D *h, TCanvas *c, Int_t n_c,
+                          const MipFitSettings* settings, MipFitState* fit_state) {
         Config& conf = Config::getInstance();
 
         c->cd(n_c);
         // gPad->SetLogy(1);
+        if (settings) {
+            MipFitState state;
+            TF1* fitted = fit_manual_mip(h, *settings, state);
+            FitResult result;
+            for (int i = 0; i < 4; ++i) {
+                result.par.push_back(fitted->GetParameter(i));
+                result.err.push_back(fitted->GetParError(i));
+            }
+            if (state.function == "landau")
+                result.par[1] = fitted->GetMaximumX(state.lower, state.upper);
+            result.chi_square = state.chi_square;
+            result.ndf = state.ndf;
+            result.migrad_stats = state.status;
+            result.covariance_status = state.covariance;
+            result.fit_valid = state.success;
+            result.fit_method = state.success ? state.function : "invalid";
+            h->GetXaxis()->SetRangeUser(state.lower, state.upper);
+            h->Draw();
+            fitted->DrawCopy("same");
+            if (fit_state) *fit_state = state;
+            delete fitted;
+            c->Update();
+            return result;
+        }
         std::vector<Double_t> par, err;
         TString fit_option = h->GetMaximum() > 500.0 ? "0QEMR" : "0QEMRL";
 
@@ -1637,6 +1768,7 @@ namespace ana_helper {
             f_fit_g->SetNpx(1000);
             f_fit_g->Draw("same");
             set_peak_fit_result(result, f_fit_g, status_g, covariance_g, "gaussian");
+            if (fit_state) *fit_state = describe_mip_fit(f_fit_g, status_g, covariance_g);
             delete f_fit_l;
         } else {
             for (Int_t i = 0, n_par = f_fit_l->GetNpar(); i < n_par; i++) {
@@ -1655,6 +1787,7 @@ namespace ana_helper {
             f_fit_l->SetNpx(1000);
             f_fit_l->Draw("same");
             set_peak_fit_result(result, f_fit_l, status_l, covariance_l, "landau");
+            if (fit_state) *fit_state = describe_mip_fit(f_fit_l, status_l, covariance_l);
             delete f_fit_g;
         }
         TLine *line = new TLine(result.par[1], 0, result.par[1], h->GetMaximum());

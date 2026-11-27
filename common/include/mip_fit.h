@@ -46,6 +46,12 @@ struct MipFitState {
 MipStatistics summarize_mip_statistics(TH1D* histogram, double lower, double upper, double qlo = 0., double qhi = 1.);
 bool read_mip_settings(const std::string& path, const std::string& key, MipFitSettings& settings);
 bool load_mip_settings(const std::string& key, MipFitSettings& settings);
+bool read_hdprm_fit_settings(const std::string& path, const std::string& detector, int segment,
+                             const std::string& side, const std::string& quantity,
+                             const std::string& particle, MipFitSettings& settings);
+bool load_hdprm_fit_settings(const std::string& detector, int segment, const std::string& side,
+                             const std::string& quantity, const std::string& particle,
+                             MipFitSettings& settings);
 MipFitState describe_mip_fit(TF1* function, int status, int covariance);
 TF1* fit_manual_t0(TH1D* histogram, const MipFitSettings& settings, MipFitState& state);
 TF1* fit_manual_mip(TH1D* histogram, const MipFitSettings& settings, MipFitState& state);

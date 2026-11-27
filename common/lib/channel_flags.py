@@ -40,6 +40,7 @@ def append_flag(
     source: str = "human",
     reason: str = "",
     status: str = "needs_review",
+    resolution: str | None = None,
 ) -> dict[str, Any]:
     if source not in SOURCES:
         raise ValueError(f"source must be {SOURCES}, got {source!r}")
@@ -55,10 +56,16 @@ def append_flag(
         "reason": str(reason or ""),
         "status": status,
     }
+    if resolution is not None:
+        if resolution not in ("retain_existing", "refit"):
+            raise ValueError("unknown channel review resolution")
+        row["resolution"] = resolution
     path = flags_path(run)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    from .calib_state_io import locked_path
+    with locked_path(path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
     return row
 
 
@@ -133,6 +140,7 @@ def write_blocked_by_flags(
 #_____________________________________________________________________________
 def clear_channel(
     run: int, *, mode: str, det: str, channel: str, reason: str = "cleared",
+    resolution: str | None = None,
 ) -> dict[str, Any]:
     return append_flag(
         run,
@@ -143,6 +151,7 @@ def clear_channel(
         source="human",
         reason=reason,
         status="cleared",
+        resolution=resolution,
     )
 
 

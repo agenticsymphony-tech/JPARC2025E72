@@ -131,20 +131,32 @@ void analyze(TString path, TString particle){
 
         FitResult result;
         // -- UP -----
-        result = ana_helper::tdc_fit(h_bht_tdc[0][i], c_bht, nth_pad);
+        ana_helper::MipFitSettings fit_settings_1;
+        const bool has_fit_settings_1 = ana_helper::load_hdprm_fit_settings("bht", i, "u", "tdc", particle.Data(), fit_settings_1);
+        result = ana_helper::tdc_fit(h_bht_tdc[0][i], c_bht, nth_pad,
+            has_fit_settings_1 ? &fit_settings_1 : nullptr);
         tdc_up.push_back(result);
         nth_pad++;
 
-        result = ana_helper::bht_tot_fit(h_bht_tot[0][i], c_bht, nth_pad);
+        ana_helper::MipFitSettings fit_settings_2;
+        const bool has_fit_settings_2 = ana_helper::load_hdprm_fit_settings("bht", i, "u", "tot", particle.Data(), fit_settings_2);
+        result = ana_helper::bht_tot_fit(h_bht_tot[0][i], c_bht, nth_pad,
+            has_fit_settings_2 ? &fit_settings_2 : nullptr);
         adc_up.push_back(result);
         nth_pad++;
 
         // -- DOWN -----
-        result = ana_helper::tdc_fit(h_bht_tdc[1][i], c_bht, nth_pad);
+        ana_helper::MipFitSettings fit_settings_3;
+        const bool has_fit_settings_3 = ana_helper::load_hdprm_fit_settings("bht", i, "d", "tdc", particle.Data(), fit_settings_3);
+        result = ana_helper::tdc_fit(h_bht_tdc[1][i], c_bht, nth_pad,
+            has_fit_settings_3 ? &fit_settings_3 : nullptr);
         tdc_down.push_back(result);
         nth_pad++;
 
-        result = ana_helper::bht_tot_fit(h_bht_tot[1][i], c_bht, nth_pad);
+        ana_helper::MipFitSettings fit_settings_4;
+        const bool has_fit_settings_4 = ana_helper::load_hdprm_fit_settings("bht", i, "d", "tot", particle.Data(), fit_settings_4);
+        result = ana_helper::bht_tot_fit(h_bht_tot[1][i], c_bht, nth_pad,
+            has_fit_settings_4 ? &fit_settings_4 : nullptr);
         adc_down.push_back(result);
         nth_pad++;
     }

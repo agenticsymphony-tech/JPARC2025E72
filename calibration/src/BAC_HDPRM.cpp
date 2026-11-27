@@ -136,7 +136,10 @@ analyze(
     FitResult tdc_res;
     c_bac->Clear();
     c_bac->Divide(cols, rows);
-    tdc_res = ana_helper::tdc_fit(h_tdc_sum, c_bac, 1);
+    ana_helper::MipFitSettings tdc_settings;
+    const bool has_tdc_settings = ana_helper::load_hdprm_fit_settings("bac", 4, "u", "tdc", particle.Data(), tdc_settings);
+    tdc_res = ana_helper::tdc_fit(h_tdc_sum, c_bac, 1,
+        has_tdc_settings ? &tdc_settings : nullptr);
     c_bac->Print(pdf_path); // Print TDC page
 
     // -- ADC fit (loop) --
@@ -159,7 +162,15 @@ analyze(
 
         const auto& broad_segs = param::bac_broad_pedestal_segs;
         Bool_t may_be_broad = std::find(broad_segs.begin(), broad_segs.end(), i) != broad_segs.end();
-        if (may_be_broad && !has_narrow_pedestal(h_adc[i])) {
+        ana_helper::MipFitSettings pedestal_settings;
+        const bool has_pedestal_settings = ana_helper::load_hdprm_fit_settings(
+            "bac", i, "u", "pedestal", particle.Data(), pedestal_settings);
+        if (has_pedestal_settings) {
+            result = ana_helper::pedestal_fit(h_adc[i], c_bac, nth_pad, &pedestal_settings);
+            const Bool_t at_edge = may_be_broad
+                && result.par[1] > param::bac_broad_pedestal_right - 10.0;
+            result.additional = {result.fit_valid && !at_edge ? 1.0 : 0.0};
+        } else if (may_be_broad && !has_narrow_pedestal(h_adc[i])) {
             conf.hdprm_pedestal_range_right = param::bac_broad_pedestal_right;
             result = ana_helper::pedestal_mode(h_adc[i], c_bac, nth_pad);
             Bool_t at_edge = result.par[1] > param::bac_broad_pedestal_right - 10.0;
@@ -172,7 +183,8 @@ analyze(
         nth_pad++;
     }
     const auto& win = param::bac_tdc_window;
-    Int_t tdc_ok = (tdc_res.par[1] >= win[0] && tdc_res.par[1] <= win[1]) ? 1 : 0;
+    Int_t tdc_ok = (tdc_res.par[1] >= win[0] && tdc_res.par[1] <= win[1]
+        && (!has_tdc_settings || tdc_res.fit_valid)) ? 1 : 0;
     c_bac->Print(pdf_path);
     ana_helper::append_cherenkov_npe_page(f, c_bac, pdf_path,
         {"BAC_Hit_Npe_offline_sum", "BAC_Hit_Npe_seg4S_online"}, particle, 2, 1);

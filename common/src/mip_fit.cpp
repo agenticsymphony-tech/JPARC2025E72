@@ -45,6 +45,76 @@ read_mip_settings(
 }
 
 //_____________________________________________________________________________
+bool
+read_hdprm_fit_settings(
+    const std::string& path,
+    const std::string& detector,
+    int segment,
+    const std::string& side,
+    const std::string& quantity,
+    const std::string& particle,
+    MipFitSettings& settings
+)
+{
+    const std::string key = detector + "-" + std::to_string(segment) + "-" + side + "-" + quantity
+        + ":" + particle;
+    std::ifstream stream(path);
+    if (!stream) throw std::runtime_error("HDPRM settings file is not readable: " + path);
+    std::string line;
+    bool found = false;
+    MipFitSettings parsed;
+    while (std::getline(stream, line)) {
+        std::istringstream row(line);
+        std::string candidate;
+        if (!(row >> candidate) || candidate.empty() || candidate[0] == '#') continue;
+        if (candidate != key) continue;
+        if (found) throw std::runtime_error("duplicate HDPRM fit override: " + key);
+        found = true;
+        row >> parsed.function >> parsed.range_mode >> parsed.lower >> parsed.upper;
+        for (auto& parameter : parsed.parameters) row >> parameter;
+        std::string extra;
+        if (!row || (row >> extra)) throw std::runtime_error("invalid HDPRM fit override: " + key);
+    }
+    if (!found) return false;
+    if (!(parsed.lower < parsed.upper) || !std::isfinite(parsed.lower) || !std::isfinite(parsed.upper)
+        || (parsed.range_mode != "auto" && parsed.range_mode != "fixed"))
+        throw std::runtime_error("invalid HDPRM fit range: " + key);
+    for (double parameter : parsed.parameters)
+        if (!std::isfinite(parameter)) throw std::runtime_error("nonfinite HDPRM fit parameter: " + key);
+    if (!(parsed.parameters[0] > 0.) || !(parsed.parameters[2] > 0.) || parsed.parameters[3] < 0.)
+        throw std::runtime_error("invalid HDPRM fit parameters: " + key);
+    if (quantity == "tdc") {
+        if (parsed.function != "gaussian" || parsed.parameters[3] != 0.)
+            throw std::runtime_error("TDC override requires a three-parameter Gaussian: " + key);
+    } else if (quantity == "mip") {
+        if (parsed.function != "gaussian" && parsed.function != "landau" && parsed.function != "mean")
+            throw std::runtime_error("MIP override requires gaussian, landau, or mean: " + key);
+    } else if (quantity == "pedestal" || quantity == "tot") {
+        if (parsed.function != "gaussian" && parsed.function != "landau")
+            throw std::runtime_error("pedestal/TOT override requires gaussian or landau: " + key);
+    } else {
+        throw std::runtime_error("unsupported HDPRM quantity: " + quantity);
+    }
+    settings = parsed;
+    return true;
+}
+
+//_____________________________________________________________________________
+bool
+load_hdprm_fit_settings(
+    const std::string& detector,
+    int segment,
+    const std::string& side,
+    const std::string& quantity,
+    const std::string& particle,
+    MipFitSettings& settings
+)
+{
+    const char* path = std::getenv("E72_HDPRM_FIT_OVERRIDE");
+    return path && read_hdprm_fit_settings(path, detector, segment, side, quantity, particle, settings);
+}
+
+//_____________________________________________________________________________
 MipStatistics
 summarize_mip_statistics(
     TH1D* histogram,

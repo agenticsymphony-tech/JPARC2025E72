@@ -83,10 +83,13 @@ namespace ana_helper {
 
     // -- hodo -----
     void set_tdc_search_range(TH1D *h);
-    FitResult tdc_fit(TH1D *h, TCanvas *c, Int_t n_c);
-    FitResult kvc_tdc_fit(TH1D *h, TCanvas *c, Int_t n_c); // earliest sharp peak only; additional[0] = 1 fitted, 0 low statistics
+    FitResult tdc_fit(TH1D *h, TCanvas *c, Int_t n_c,
+                      const MipFitSettings* settings = nullptr, MipFitState* fit_state = nullptr);
+    FitResult kvc_tdc_fit(TH1D *h, TCanvas *c, Int_t n_c,
+                          const MipFitSettings* settings = nullptr, MipFitState* fit_state = nullptr); // additional[0] = 1 fitted, 0 low statistics
     FitResult adc_fit(TH1D *h, TCanvas *c, Int_t n_c, Int_t n_rebin = 1,
-                      const MipFitSettings* settings = nullptr, MipFitState* mip_state = nullptr);
+                      const MipFitSettings* settings = nullptr, MipFitState* mip_state = nullptr,
+                      MipFitState* preview_state = nullptr);
     FitResult htof_adc_fit(TH1D *h_raw, TH1D *h_selected, TCanvas *c, Int_t n_c, Int_t n_rebin = 0,
                            const std::string& hint_key = "", Int_t run_num = -1); // n_rebin <= 0: automatic; hint_key: param::htof_adc_fit_hint; run_num < 0: conf.run_num
     FitResult htof_adc_fit_weak(TH1D *h_cond, const FitResult& base, Double_t strong_unit,
@@ -96,9 +99,11 @@ namespace ana_helper {
     // dense_ratio: fit-range threshold (band content relative to the densest slice)
     FitResult htof_phc_fit(TH2D *h, TCanvas *c, Int_t n_c, const FitResult *ref = nullptr, Int_t fix_mask = 0,
                            Double_t dense_ratio = 0.10);
-    FitResult pedestal_fit(TH1D *h, TCanvas *c, Int_t n_c);
+    FitResult pedestal_fit(TH1D *h, TCanvas *c, Int_t n_c,
+                           const MipFitSettings* settings = nullptr, MipFitState* fit_state = nullptr);
     FitResult pedestal_mode(TH1D *h, TCanvas *c, Int_t n_c); // smoothed maximum, no fit
-    FitResult bht_tot_fit(TH1D *h, TCanvas *c, Int_t n_c);
+    FitResult bht_tot_fit(TH1D *h, TCanvas *c, Int_t n_c,
+                          const MipFitSettings* settings = nullptr, MipFitState* fit_state = nullptr);
     FitResult t0_offset_fit(TH1D *h, TCanvas *c, Int_t n_c,
                             const MipFitSettings* settings = nullptr, MipFitState* fit_state = nullptr);
     std::pair<Double_t, Double_t> find_phc_range(TH1D* h, Double_t ratio);

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Any, Optional
@@ -64,7 +65,8 @@ def save(run: int, doc: dict[str, Any]) -> Path:
         # Validate every exported setting before publishing any new version.
         exports = [(flat_override_path(run), _mip_left_lines(doc)),
                    (flat_mip_fit_path(run), _mip_fit_lines(doc)),
-                   (flat_t0_fit_path(run), _t0_fit_lines(doc))]
+                   (flat_t0_fit_path(run), _t0_fit_lines(doc)),
+                    (flat_hdprm_fit_path(run), _hdprm_fit_lines(doc))]
         for target, content in exports:
             _atomic_text(target, content)
         write_json(path, doc)
@@ -276,3 +278,66 @@ def write_flat_t0_fit(run, doc=None):
     from .calib_state_io import locked_path
     with locked_path(overrides_path(run)):
         return _atomic_text(flat_t0_fit_path(run), _t0_fit_lines(load(run) if doc is None else doc))
+
+
+#_____________________________________________________________________________
+def validate_hdprm_fit(settings, quantity):
+    """Validate the explicitly selected channel's model and finite parameters."""
+    from . import hodo_tuning
+    if quantity not in hodo_tuning.QUANTITY_LABELS:
+        raise ValueError("unknown Hodo fit quantity")
+    validated = validate_t0_fit(settings) if quantity == "tdc" else validate_mip_fit(settings)
+    if quantity != "tdc" and validated["function"] == "auto":
+        raise ValueError("手直しする関数を選んでください")
+    if quantity != "mip" and validated["function"] == "mean":
+        raise ValueError("平均による較正はADC MIPのみ対応しています")
+    return validated
+
+
+#_____________________________________________________________________________
+def flat_hdprm_fit_path(run):
+    return overrides_path(run).with_name("fit_override_hdprm.txt")
+
+
+#_____________________________________________________________________________
+def hdprm_fit_line(key, particle, settings):
+    from . import hodo_tuning
+    _detector, _segment, _side, quantity = hodo_tuning.parse_key(key)
+    if particle not in ("Pi", "K"):
+        raise ValueError("unknown Hodo fit particle")
+    settings = validate_hdprm_fit(settings, quantity)
+    parameters = settings["parameters"] + ([0.] if quantity == "tdc" else [])
+    return " ".join([f"{key}:{particle}", settings["function"], settings["range_mode"],
+                     *[format(value, ".17g") for value in settings["range"]+parameters]])
+
+
+#_____________________________________________________________________________
+def _hdprm_fit_lines(doc):
+    from . import hodo_tuning
+    lines = ["# key:particle function range_mode lower upper p0 p1 p2 p3"]
+    for detector, stages in sorted(doc.get("fit", {}).items()):
+        if not isinstance(stages, dict):
+            raise ValueError("detector fit settings must be a mapping")
+        for key, entry in sorted(stages.get("hdprm", {}).items()):
+            if not isinstance(entry, dict):
+                raise ValueError("channel fit settings must be a mapping")
+            # The existing BH2 MIP reader remains responsible for its legacy keys.
+            if re.fullmatch(r"bh2-\d+-(u|d)", key):
+                continue
+            settings_by_kind = {kind: value for kind, value in entry.items()
+                                if kind in ("mip_fit", "pedestal_fit", "tdc_fit", "tot_fit")}
+            if not settings_by_kind:
+                continue
+            det, _seg, _side, quantity = hodo_tuning.parse_key(key)
+            if det != detector.upper() or set(settings_by_kind) != {quantity+"_fit"}:
+                raise ValueError("fit settings do not match the detector/channel quantity")
+            for particle, settings in sorted(settings_by_kind[quantity+"_fit"].items()):
+                lines.append(hdprm_fit_line(key, particle, settings))
+    return lines
+
+
+#_____________________________________________________________________________
+def write_flat_hdprm_fit(run, doc=None):
+    from .calib_state_io import locked_path
+    with locked_path(overrides_path(run)):
+        return _atomic_text(flat_hdprm_fit_path(run), _hdprm_fit_lines(load(run) if doc is None else doc))

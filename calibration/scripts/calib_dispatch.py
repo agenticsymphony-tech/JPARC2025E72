@@ -996,6 +996,11 @@ def make_payload(run, index, name, opts, rc, finished, steps_hist, status,
         payload["unverified"] = list(unverified)
     if phc_extra_review_round is not None:
         payload["phc_extra_review_round"] = int(phc_extra_review_round)
+    if name in ("d5_pass", "d5_align"):
+        previous = read_state(run) or {}
+        for key in ("d5_review_generation", "d5_repeat_round"):
+            if previous.get(key) is not None:
+                payload[key] = previous[key]
     if session:
         for key in SESSION_META_KEYS:
             if key in session and session[key] is not None:
@@ -1570,6 +1575,94 @@ def resolve_approval_state(run, expected_subject_sha=None):
     if len(lane_rows) == 1:
         return lane_rows[0][1], lane_rows[0][0]
     return None, ""
+
+
+#_____________________________________________________________________________
+def apply_d5_again(run, expected_subject_sha, *, user_id=None):
+    """Claim one final D5 review for another pass; caller starts only that lane."""
+    expected = str(expected_subject_sha or "").strip()
+    if not expected:
+        runner.fail("d5-again requires the subject_sha from the latest final QA")
+    state, lane = resolve_approval_state(run, expected_subject_sha=expected)
+    if state is None:
+        runner.fail("D5 QA subject changed; use the latest final QA message")
+    if lane and lane != "d5":
+        runner.fail("d5-again is available only for the D5 final QA")
+    path = state_path(run, lane=lane)
+    with locked_path(path):
+        state = read_state_file(path) or {}
+        if not calib_approval.can_repeat_d5_final(state):
+            runner.fail("d5-again requires D5 awaiting final approval")
+        if lane == "d5" and not calib_lanes.d5_ready(
+            collect_lane_statuses(run), {}, automatic=False,
+        ):
+            runner.fail("D5 iteration requires the current BcOut and BcIn approvals")
+        subject = calib_approval.build_subject(run, state)
+        if calib_approval.subject_sha(subject) != expected:
+            runner.fail("D5 QA subject changed; use the latest final QA message")
+        plan_steps = ((state.get("plan") or {}).get("steps") or [])
+        index = state.get("index")
+        if (not isinstance(index, int) or index != len(plan_steps) - 1
+                or index < 0 or not isinstance(plan_steps[index], dict)):
+            runner.fail("D5 final QA has no valid final step to repeat")
+        row = plan_steps[index]
+        if row.get("name") not in ("d5_pass", "d5_align"):
+            runner.fail("the final planned step is not D5 alignment")
+        if state.get("step") != row.get("name"):
+            runner.fail("D5 final QA does not match the saved plan")
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        generation = secrets.token_hex(12)
+        archive = path.parent / "d5_repeat_history" / f"{stamp}_{generation}.json"
+        write_json(archive, state)
+        marker = d5_converged_path(run)
+        if marker.is_file():
+            marker_copy = archive.with_suffix(".converged.txt")
+            shutil.copy2(marker, marker_copy)
+            marker.unlink()
+        repeat_round = int(state.get("d5_repeat_round") or 0) + 1
+        state.update({
+            "status": "stopped", "finished": False, "index": index,
+            "step": row["name"], "opts": dict(row.get("opts") or {}),
+            "rc": runner.EXIT_FAIL, "updated_at": utc_now(),
+            "stop_requested": False, "hold_requested": False,
+            "d5_review_generation": generation, "d5_repeat_round": repeat_round,
+            "d5_repeat_from_subject": expected,
+            "d5_repeat_requested_by": user_id,
+        })
+        state["steps"] = [
+            item for item in (state.get("steps") or [])
+            if isinstance(item, dict) and isinstance(item.get("index"), int)
+            and item["index"] < index
+        ]
+        state["unverified"] = [
+            item for item in (state.get("unverified") or [])
+            if isinstance(item, int) and item < index
+        ]
+        for key in ("hold", "hold_reason", "gate_waiter", "waiter_pid",
+                    "approval", "approval_post"):
+            state.pop(key, None)
+        write_state(run, state, lane=lane)
+    calib_approval.append_approval_journal(run, {
+        "event": "d5_again", "subject_sha": expected, "lane": lane or None,
+        "generation": generation, "round": repeat_round,
+        "user_id": user_id, "archive": str(archive), "at": state["updated_at"],
+    })
+    previous_lane = os.environ.get(calib_lanes.LANE_ENV)
+    if lane:
+        os.environ[calib_lanes.LANE_ENV] = lane
+    try:
+        append_progress(
+            run, "d5_again", step=state["step"], index=index,
+            rc=runner.EXIT_FAIL, status="stopped",
+            stage=f"additional iteration {repeat_round}; archive={archive}",
+        )
+    finally:
+        if previous_lane is None:
+            os.environ.pop(calib_lanes.LANE_ENV, None)
+        else:
+            os.environ[calib_lanes.LANE_ENV] = previous_lane
+    sync_run_ledger(run, state, lane=lane)
+    return state, lane
 
 
 #_____________________________________________________________________________
@@ -2262,6 +2355,8 @@ def run_steps(cfg, dry_run, start_index, steps_hist, label):
                 runner.info(f"exit_check resi-again; re-running {name}")
                 continue
             if decision == "refit":
+                if name == "d5_pass" and d5_converged_path(cfg["run"]).is_file():
+                    d5_converged_path(cfg["run"]).unlink()
                 runner.info(f"exit_check refit; re-running {name}")
                 append_progress(
                     cfg["run"], "exit_check_refit",
@@ -3085,6 +3180,8 @@ def do_resume(cfg, dry_run, *, lane=None):
                 f"(resume requires status=stopped)"
             )
         lane_cfg = cfg_for_lane_resume(cfg, lane)
+        if st.get("d5_review_generation"):
+            lane_cfg = {**lane_cfg, "auto": False}
         require_resume_plan(lane_cfg, st)
         os.environ[calib_lanes.LANE_ENV] = lane
         try:
@@ -3133,6 +3230,8 @@ def do_resume(cfg, dry_run, *, lane=None):
             )
     if st is None:
         runner.fail(f"run{run:05d}: not started; cannot resume")
+    if st.get("d5_review_generation"):
+        cfg = {**cfg, "auto": False}
     if calib_approval.is_process_complete(st):
         runner.fail(
             f"run{run:05d}: process complete "
