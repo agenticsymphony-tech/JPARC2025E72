@@ -111,6 +111,7 @@ class CalibResumeDispatchTests(unittest.TestCase):
         statuses = {"hodo": "stopped", "bcout": "stopped", "bcin": "approved", "d5": "pending"}
         with (
             patch.object(dispatch, "prepare_group_user_params"),
+            patch.object(dispatch, "clear_coordinator_stop_request_for_resume"),
             patch.object(
                 dispatch, "read_state",
                 side_effect=lambda run, lane=None: self.coordinator
@@ -145,6 +146,7 @@ class CalibResumeDispatchTests(unittest.TestCase):
         )
         with (
             patch.object(dispatch, "prepare_group_user_params"),
+            patch.object(dispatch, "clear_coordinator_stop_request_for_resume"),
             patch.object(
                 dispatch, "read_state",
                 side_effect=lambda run, lane=None: stale_parent

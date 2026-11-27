@@ -222,17 +222,18 @@ def broadcast_flag(run, key, value=True, **extra):
     """Set a cooperative flag on top-level and every lane state."""
     paths = [state_path(run, lane="")] + iter_lane_state_paths(run)
     for path in paths:
-        st = read_state_file(path)
-        if not st:
-            continue
-        if calib_approval.is_process_complete(st):
-            continue
-        st[key] = value
-        for ek, ev in extra.items():
-            st[ek] = ev
-        st["updated_at"] = utc_now()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        write_json(path, st)
+        with locked_path(path):
+            st = read_state_file(path)
+            if not st:
+                continue
+            if calib_approval.is_process_complete(st):
+                continue
+            st[key] = value
+            for ek, ev in extra.items():
+                st[ek] = ev
+            st["updated_at"] = utc_now()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write_json(path, st)
 
 
 #_____________________________________________________________________________
@@ -1006,6 +1007,25 @@ def make_payload(run, index, name, opts, rc, finished, steps_hist, status,
 def stop_requested(run):
     st = read_state(run)
     return bool(st and st.get("stop_requested"))
+
+
+#_____________________________________________________________________________
+def clear_coordinator_stop_request_for_resume(run):
+    """Clear a prior stop only after a stopped coordinator is explicitly resumed."""
+    path = state_path(run, lane="")
+    with locked_path(path):
+        state = read_state_file(path)
+        if (
+            not state
+            or state.get("status") != "stopped"
+            or state.get("mode") != "lane_coordinator"
+        ):
+            runner.fail(
+                f"run{int(run):05d}: coordinator state changed before resume"
+            )
+        state["stop_requested"] = False
+        state["updated_at"] = utc_now()
+        write_json(path, state)
 
 
 #_____________________________________________________________________________
@@ -2630,39 +2650,70 @@ def run_lane_coordinator(
                 status[lane] = str(lane_st)
     procs: dict[str, subprocess.Popen] = {}
     hist = []
+    stop_request_seen = False
+    parent_path = state_path(run, lane="")
+
+    def coordinator_stop_requested():
+        nonlocal stop_request_seen
+        if stop_requested(run):
+            stop_request_seen = True
+        return stop_request_seen
+
+    def write_parent_state(payload):
+        nonlocal stop_request_seen
+        # Serialize with broadcast_flag so a stop request cannot be overwritten.
+        with locked_path(parent_path):
+            current_parent = read_state_file(parent_path) or {}
+            stop_request_seen = (
+                stop_request_seen or bool(current_parent.get("stop_requested"))
+            )
+            saved_payload = dict(payload)
+            saved_payload["stop_requested"] = (
+                stop_request_seen or bool(saved_payload.get("stop_requested"))
+            )
+            stop_request_seen = bool(saved_payload["stop_requested"])
+            write_state(run, saved_payload, lane="")
 
     def write_parent():
-        # Keep approval states visible while merging external lane statuses.
         merged = dict(collect_lane_statuses(run))
         merged.update(status)
-        write_state(
-            run,
-            {
-                "run": run,
-                "status": "running",
-                "finished": False,
-                "lanes": merged,
-                "mode": "lane_coordinator",
-                "updated_at": utc_now(),
-                "steps": list(hist),
-                "session": cfg.get("session") or {},
-                "plan": plan_of(cfg),
-            },
-            lane="",
-        )
+        write_parent_state({
+            "run": run,
+            "status": "running",
+            "finished": False,
+            "lanes": merged,
+            "mode": "lane_coordinator",
+            "updated_at": utc_now(),
+            "steps": list(hist),
+            "session": cfg.get("session") or {},
+            "plan": plan_of(cfg),
+        })
 
     def start_lane(lane):
-        procs[lane] = spawn_lane_worker(
-            cfg, lane, lane_steps[lane], dry_run,
-            resume=lane in resume_lanes,
-        )
-        status[lane] = "running"
+        with locked_path(parent_path):
+            current_parent = read_state_file(parent_path) or {}
+            if stop_request_seen or current_parent.get("stop_requested"):
+                status[lane] = "stopped"
+                should_start = False
+            else:
+                if lane in resume_lanes:
+                    procs[lane] = spawn_lane_worker(
+                        cfg, lane, lane_steps[lane], dry_run, resume=True,
+                    )
+                else:
+                    procs[lane] = spawn_lane_worker(
+                        cfg, lane, lane_steps[lane], dry_run,
+                    )
+                status[lane] = "running"
+                should_start = True
         write_parent()
+        return should_start
 
     for lane in calib_lanes.parallel_ready_lanes(lane_steps):
         if calib_lanes.lane_complete_for_deps(status.get(lane)):
             continue
-        start_lane(lane)
+        if not start_lane(lane):
+            break
 
     while True:
         for lane, proc in list(procs.items()):
@@ -2694,22 +2745,19 @@ def run_lane_coordinator(
                     except subprocess.TimeoutExpired:
                         op.terminate()
                     status[other] = status.get(other) or "stopped"
-                write_state(
-                    run,
-                    {
-                        "run": run,
-                        "status": "stopped",
-                        "finished": False,
-                        "lanes": dict(status),
-                        "mode": "lane_coordinator",
-                        "rc": rc,
-                        "updated_at": utc_now(),
-                        "steps": list(hist),
-                        "session": cfg.get("session") or {},
-                        "plan": plan_of(cfg),
-                    },
-                    lane="",
-                )
+                write_parent_state({
+                    "run": run,
+                    "status": "stopped",
+                    "finished": False,
+                    "lanes": dict(status),
+                    "mode": "lane_coordinator",
+                    "stop_requested": coordinator_stop_requested(),
+                    "rc": rc,
+                    "updated_at": utc_now(),
+                    "steps": list(hist),
+                    "session": cfg.get("session") or {},
+                    "plan": plan_of(cfg),
+                })
                 sys.exit(rc)
 
         observed_status = collect_lane_statuses(run)
@@ -2721,6 +2769,12 @@ def run_lane_coordinator(
                     "held", "stopped", "failed",
                 }:
                     status[lane] = disk_status
+
+        stop_was_requested = coordinator_stop_requested()
+        if stop_was_requested:
+            for lane, lane_status in list(status.items()):
+                if lane_status == "pending":
+                    status[lane] = "stopped"
 
         d5_prerequisite_status = dict(observed_status)
         d5_prerequisite_status.update(status)
@@ -2739,6 +2793,7 @@ def run_lane_coordinator(
             calib_lanes.LANE_D5 in lane_steps
             and status.get(calib_lanes.LANE_D5) == "pending"
             and d5_is_ready
+            and not stop_was_requested
             and calib_lanes.LANE_D5 not in procs
         ):
             if status.get(calib_lanes.LANE_D5) != "done":
@@ -2777,29 +2832,46 @@ def run_lane_coordinator(
                 for lane in (calib_lanes.LANE_BCOUT, calib_lanes.LANE_BCIN)
                 if status.get(lane, observed_status.get(lane)) in unapprovable
             }
-            if blockers:
+            if blockers and not stop_was_requested:
                 runner.warn(
                     f"run{run:05d}: d5 prerequisites blocked: {blockers}"
                 )
-                write_state(
-                    run,
-                    {
-                        "run": run,
-                        "status": "stopped",
-                        "finished": False,
-                        "lanes": dict(status),
-                        "mode": "lane_coordinator",
-                        "rc": runner.EXIT_FAIL,
-                        "updated_at": utc_now(),
-                        "steps": list(hist),
-                        "reason": f"d5 prerequisites blocked: {blockers}",
-                        "session": cfg.get("session") or {},
-                        "plan": plan_of(cfg),
-                    },
-                    lane="",
-                )
+                write_parent_state({
+                    "run": run,
+                    "status": "stopped",
+                    "finished": False,
+                    "lanes": dict(status),
+                    "mode": "lane_coordinator",
+                    "rc": runner.EXIT_FAIL,
+                    "updated_at": utc_now(),
+                    "steps": list(hist),
+                    "reason": f"d5 prerequisites blocked: {blockers}",
+                    "session": cfg.get("session") or {},
+                    "plan": plan_of(cfg),
+                })
                 sys.exit(runner.EXIT_FAIL)
         time.sleep(0.5)
+
+    if stop_request_seen:
+        worst = runner.worst(
+            [e["rc"] for e in hist if isinstance(e.get("rc"), int)]
+        ) if hist else runner.EXIT_FAIL
+        write_parent_state({
+            "run": run,
+            "status": "stopped",
+            "finished": False,
+            "stop_requested": True,
+            "lanes": dict(status),
+            "mode": "lane_coordinator",
+            "rc": worst,
+            "reason": "coordinator stop requested",
+            "steps": list(hist),
+            "updated_at": utc_now(),
+            "session": cfg.get("session") or {},
+            "plan": plan_of(cfg),
+        })
+        runner.info("calib_dispatch lane coordinator stopped (stop requested)")
+        sys.exit(worst if worst else runner.EXIT_FAIL)
 
     # Stop/held lanes mean the run did not fully complete — do not await approve.
     incomplete = [
@@ -2810,23 +2882,19 @@ def run_lane_coordinator(
         worst = runner.worst(
             [e["rc"] for e in hist if isinstance(e.get("rc"), int)]
         ) if hist else runner.EXIT_FAIL
-        write_state(
-            run,
-            {
-                "run": run,
-                "status": "stopped",
-                "finished": False,
-                "lanes": dict(status),
-                "mode": "lane_coordinator",
-                "rc": worst,
-                "reason": f"lanes incomplete: {incomplete}",
-                "steps": list(hist),
-                "updated_at": utc_now(),
-                "session": cfg.get("session") or {},
-                "plan": plan_of(cfg),
-            },
-            lane="",
-        )
+        write_parent_state({
+            "run": run,
+            "status": "stopped",
+            "finished": False,
+            "lanes": dict(status),
+            "mode": "lane_coordinator",
+            "rc": worst,
+            "reason": f"lanes incomplete: {incomplete}",
+            "steps": list(hist),
+            "updated_at": utc_now(),
+            "session": cfg.get("session") or {},
+            "plan": plan_of(cfg),
+        })
         runner.info(
             f"calib_dispatch lane coordinator stopped "
             f"(incomplete={incomplete})"
@@ -3146,6 +3214,8 @@ def do_resume(cfg, dry_run, *, lane=None):
                 f"{lane_status!r}"
             )
         _ensure_slack_bot_for_gates(cfg, dry_run)
+        if not dry_run:
+            clear_coordinator_stop_request_for_resume(run)
         run_lane_coordinator(
             cfg, dry_run, lane_steps,
             prior_lanes=prior_lanes, resume_lanes=resume_lanes,
