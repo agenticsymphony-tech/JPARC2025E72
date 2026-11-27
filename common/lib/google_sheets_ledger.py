@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
 import time
 import urllib.error
 import urllib.parse
@@ -158,6 +159,8 @@ class SheetsClient:
         self.credential_file = str(credential_file)
         self.max_requests = max_requests
         self.requests = 0
+        self.retry_sleep_seconds = 0.0
+        self.retry_sleep_budget_seconds = 12.0
         self.credentials = None
         self.base = 'https://sheets.googleapis.com/v4/spreadsheets/'+self.destination
 
@@ -183,8 +186,8 @@ class SheetsClient:
 
     def request(self, method, suffix, body=None):
         reading = method == 'GET' or suffix in ('/developerMetadata:search', '/values:batchGetByDataFilter')
-        attempts = 3 if reading else 1
-        for attempt in range(attempts):
+        attempt = 0
+        while True:
             if self.requests >= self.max_requests:
                 raise RuntimeError('Manual sync request budget exceeded; retry later')
             self.requests += 1
@@ -195,12 +198,24 @@ class SheetsClient:
                 with urllib.request.urlopen(request, timeout=25) as response:
                     return json.load(response)
             except urllib.error.HTTPError as error:
-                if not reading or error.code not in (429, 500, 502, 503, 504) or attempt+1 == attempts:
+                retryable = error.code == 429 or (reading and error.code in (500, 502, 503, 504))
+                if not retryable or attempt >= 3:
                     raise RuntimeError(f'Google Sheets HTTP {error.code}') from None
+                wait_seconds = min(2**attempt, 8) + random.uniform(0.0, 1.0)
+                if self.retry_sleep_seconds + wait_seconds > self.retry_sleep_budget_seconds:
+                    raise RuntimeError(f'Google Sheets HTTP {error.code}') from None
+                self.retry_sleep_seconds += wait_seconds
+                attempt += 1
+                time.sleep(wait_seconds)
             except OSError:
-                if attempt+1 == attempts:
+                if not reading or attempt >= 3:
                     raise RuntimeError('Google Sheets connection failed') from None
-            time.sleep(2**attempt)
+                wait_seconds = min(2**attempt, 8) + random.uniform(0.0, 1.0)
+                if self.retry_sleep_seconds + wait_seconds > self.retry_sleep_budget_seconds:
+                    raise RuntimeError('Google Sheets connection failed') from None
+                self.retry_sleep_seconds += wait_seconds
+                attempt += 1
+                time.sleep(wait_seconds)
 
     def metadata(self):
         return self.request('GET', '?fields=sheets(properties,conditionalFormats)')
