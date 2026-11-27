@@ -219,6 +219,15 @@ class MipWebTests(unittest.TestCase):
         self.assertEqual([], restored["curve"])
         self.assertIn("Fit未実施", restored["origin"])
 
+    def test_rejected_saved_fit_is_not_redrawn_despite_numeric_root_status(self):
+        self.saved_fit(status=4000, success=False)
+        self.app.execute_preview = lambda *args, **kwargs: self.fail("rejected fit must not become a saved curve")
+        restored = web.App.automatic(self.app, "bh2-3-u", self.source)
+        self.assertFalse(restored["success"])
+        self.assertEqual([], restored["curve"])
+        self.assertIn("不合格", restored["origin"])
+        self.assertEqual([12300., 251., 32., 2.], restored["parameters"])
+
     def test_missing_saved_result_requires_hdprm_without_refit(self):
         self.app.execute_preview = lambda *args, **kwargs: self.fail("implicit refit")
         with self.assertRaisesRegex(ValueError, "HDPRM"):

@@ -112,6 +112,24 @@ class WebAuditTests(unittest.TestCase):
         self.assertFalse(bad['curve'])
         self.assertTrue(np.all(np.isfinite(bad['parameters'])))
 
+    def test_rejected_saved_t0_is_not_redrawn_or_promoted_to_success(self):
+        import uproot
+        path=self.app.fit_output()
+        with uproot.open(path) as source:
+            columns=source["t0_fit"].arrays(library="np")
+        columns["success"][3]=False
+        columns["status"][3]=4000
+        with uproot.update(path) as output:
+            schema={"seg":"int32","parameters":"3 * float64","range":"2 * float64",
+                    "status":"int32","covariance":"int32","ndf":"int32","success":"bool"}
+            output.mktree("t0_fit",schema).extend(columns)
+        self.app.execute_preview=lambda *a,**k:self.fail("rejected T0 must not become a saved curve")
+        restored=self.app.automatic("bh2-3-t0","source-t0")
+        self.assertFalse(restored["success"])
+        self.assertEqual([],restored["curve"])
+        self.assertIn("不合格",restored["origin"])
+        self.assertEqual([20.,-.3,.1],restored["parameters"])
+
     def test_legacy_parent_approval_refuses_reopened_active_lane(self):
         self.check_approval_guard(legacy=True)
 

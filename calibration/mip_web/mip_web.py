@@ -356,10 +356,12 @@ class App:
                                     elif snapshot["status"] < 0:
                                         snapshot["origin"] = ("Fit未実施（低統計）。初期値を調整してFitしてください" if self.mode == "t0"
                                                               else "Fit未実施（低統計）。詳細な統計値の表示にはHDPRMの再実行が必要です")
+                                    if snapshot["status"] >= 0 and not snapshot["success"]:
+                                        snapshot["origin"] = "前回の結果は不合格です。範囲と初期値を調整してFitしてください"
                                     curve_settings = {"parameters": parameters, "range": bounds,
                                                       "function": function, "range_mode": "fixed"}
                                     snapshot["curve"] = (self.execute_preview(key, curve_settings, curve_only=True)["curve"]
-                                                         if snapshot["status"] >= 0 and function != "mean" else [])
+                                                         if snapshot["success"] and snapshot["status"] >= 0 and function != "mean" else [])
                                 else:
                                     snapshot = self.invalid_snapshot(key, parameters, bounds, function)
                                 break
