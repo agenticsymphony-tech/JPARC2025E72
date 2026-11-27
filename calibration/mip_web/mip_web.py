@@ -23,7 +23,7 @@ import uproot
 
 PROJECT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT))
-from common.lib import channel_flags, config, fit_overrides, hodo_group, hodo_selection, hodo_tuning  # noqa: E402
+from common.lib import calib_lanes, channel_flags, config, fit_overrides, hodo_group, hodo_selection, hodo_tuning  # noqa: E402
 from common.lib.calib_state_io import locked_path, write_json  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -129,12 +129,52 @@ class App:
         doc = read_json(self.staging_path, {"fingerprint": current, "staged": {}, "receipts": {}, "revision": 0})
         job = doc.get("job") or {}
         if job.get("status") == "running":
-            state = read_json(Path(job["state_path"]), {})
-            hold = state.get("hold") or {}
-            if state.get("status") == "held" and hold.get("id") != job["hold_id"]:
+            try:
+                state = read_json(Path(job["state_path"]))
+                if not isinstance(state, dict) or state.get("status") not in (
+                        "running", "held", "failed", "stopped", "awaiting_final_approval", "approved"):
+                    raise ValueError("状態ファイルが無いか、形式が不正です")
+                hold = state.get("hold")
+                if hold is None:
+                    hold = {}
+                if not isinstance(hold, dict):
+                    raise ValueError("確認待ちの記録が不正です")
+            except (OSError, ValueError, TypeError):
+                state, hold = {}, {}
+                first_error = "state_error_at" not in job
+                job.setdefault("state_error_at", time.time())
+                job["message"] = "較正の状態を読み取れません。復旧を待っています。自動で再実行はしません"
+                if time.time()-job["state_error_at"] > 120:
+                    job.update(status="failed", message="較正の状態を120秒以上確認できません。設定・ログとworkerを確認してください。再実行や承認はしていません")
+                if first_error:
+                    write_json(self.staging_path, doc)
+            else:
+                if job.pop("state_error_at", None) is not None:
+                    job["message"] = "状態の取得が復旧しました。再実行の完了と新しいQAを待っています"
+                    write_json(self.staging_path, doc)
+                owner = (state.get("worker") or job.get("worker")) if state.get("status") == "running" else (
+                    state.get("gate_waiter_owner") or job.get("worker") if hold.get("decision") == "refit" else None)
+                process = calib_lanes.process_status(owner)
+                heartbeat = calib_lanes.heartbeat_status(owner) if process == "unknown" else "unknown"
+                if process == "dead" or heartbeat == "stopped":
+                    job.update(status="failed", message="較正workerの終了を検出しました。子処理が残る可能性があるため自動で再実行しません。Slackとログで停止状態を確認してください")
+                elif heartbeat in ("unconfirmed", "stale"):
+                    first_error = "heartbeat_error_at" not in job
+                    job.setdefault("heartbeat_error_at", time.time())
+                    job["message"] = "別ノードの較正workerの生存記録を取得できません。復旧を待っています。自動で再実行はしません"
+                    if heartbeat == "stale" or time.time()-job["heartbeat_error_at"] > 120:
+                        job.update(status="failed", message="別ノードの較正workerの生存記録を120秒以上確認できません。通信・ログと実プロセスを確認してください。終了とは断定せず、自動再実行もしません")
+                    if first_error:
+                        write_json(self.staging_path, doc)
+                elif job.pop("heartbeat_error_at", None) is not None:
+                    job["message"] = "生存記録の取得が復旧しました。再実行の完了と新しいQAを待っています"
+                    write_json(self.staging_path, doc)
+                if state.get("status") == "held" and hold.get("decision") == "stop":
+                    job.update(status="failed", message="再実行は停止操作で止まりました。設定とSlackの状態を確認してください")
+            if job["status"] == "running" and state.get("status") == "held" and hold.get("id") != job["hold_id"]:
                 job["status"] = "done" if hold.get("step") == self.expected_step and hold.get("rc") == 0 else "failed"
                 job["message"] = "再実行完了・Slackの新しいQAを確認してください" if job["status"] == "done" else "再実行が確認待ちで停止しました。Slackとログを確認してください"
-            elif state.get("status") in ("failed", "stopped", "awaiting_final_approval", "approved") and hold.get("id") != job["hold_id"]:
+            elif job["status"] == "running" and state.get("status") in ("failed", "stopped", "awaiting_final_approval", "approved") and hold.get("id") != job["hold_id"]:
                 job["status"] = "done" if (state.get("status") in ("awaiting_final_approval", "approved")
                                                   and state.get("step") == self.expected_step
                                                   and state.get("last_rc", state.get("rc")) == 0) else "failed"
@@ -142,12 +182,17 @@ class App:
             if (job["status"] == "running" and state.get("status") in ("held", "stopped")
                     and hold.get("id") == job["hold_id"]
                     and time.time() - job.get("started_at", time.time()) > 120):
-                job.update(status="failed", message="設定は保存済みですが、再実行の開始を確認できません。Slackと再開ログを確認してください")
+                saved = job.get("settings_saved", True)
+                job.update(status="failed", message=("設定は保存済みですが、" if saved else "設定の保存完了と")+
+                           "再実行の開始を確認できません。Slackと再開ログを確認してください")
             if job["status"] == "done" and App.write_blockers(self, doc):
                 job.update(status="failed", message="再実行中に対象の較正値が固定されました。変更の反映を確認できないため、固定設定とSlackのQAを確認してください")
             if job["status"] != "running":
+                retain = (job["status"] == "failed" and job.get("phase") == "saving"
+                          and not job.get("settings_saved") and doc["fingerprint"] == current)
                 doc["fingerprint"] = current
-                doc["staged"], doc["receipts"] = {}, {}
+                if not retain:
+                    doc["staged"], doc["receipts"] = {}, {}
                 doc["revision"] = doc.get("revision", 0) + 1
                 self.cache.clear()
                 write_json(self.staging_path, doc)
@@ -164,6 +209,8 @@ class App:
         paths = [lane_path] if lane_path.is_file() else [self.base / "calib_dispatch_state.json"]
         for path in paths:
             state = read_json(path, {})
+            if not isinstance(state, dict) or (state.get("hold") is not None and not isinstance(state["hold"], dict)):
+                raise ValueError("較正の状態ファイルが不正です。ログと保存状態を確認してください")
             hold = state.get("hold") or {}
             held = state.get("status") == "held" and hold.get("step") == self.expected_step and not hold.get("decision")
             final_review = (state.get("status") == "awaiting_final_approval" and state.get("step") == self.expected_step
@@ -175,6 +222,8 @@ class App:
                 if not session_path.is_file():
                     session_path = self.base / "calib_session.yml"
                 session = yaml.safe_load(session_path.read_text()) or {}
+                if not isinstance(session, dict):
+                    raise ValueError("較正セッションの形式が不正です")
                 if session.get("auto") or state.get("approval_mode") == "auto":
                     raise ValueError("自動進行のセッションではWriteできません。承認待ちを有効にしてください")
                 from common.lib import calib_approval
@@ -485,6 +534,7 @@ class App:
         reopened.update(status="held", finished=False, hold=hold, gate_waiter=False,
                         hold_requested=False, stop_requested=False, updated_at=calib_dispatch.utc_now())
         reopened.pop("gate_waiter_pid", None)
+        reopened.pop("gate_waiter_owner", None)
         write_json(path, reopened)
         calib_dispatch.append_hold_journal(self.run, {"event": "web_refit_review", "at": hold["at"],
             "hold_id": hold["id"], "step": self.expected_step, "index": state["index"], "lane": lane,
@@ -520,14 +570,20 @@ class App:
                 if target.exists():
                     backup = self.work / (time.strftime("overrides_%Y%m%dT%H%M%S_") + secrets.token_hex(4) + ".json")
                     shutil.copy2(target, backup)
-                fit_overrides.save(self.run, overrides)
-                self.clear_reviewed_flags(doc)
                 doc["job"] = {"status": "running", "hold_id": hold["id"], "state_path": str(state_path),
-                              "started_at": time.time(), "message": f"{self.stage_label}を再実行中。完了後にSlackの新しいQAで確認待ちになります"}
+                              "started_at": time.time(), "phase": "saving", "settings_saved": False,
+                              "worker": calib_lanes.waiter_identity(state, self.run),
+                              "message": "設定の保存と対象段階の再実行を準備しています"}
                 write_json(self.staging_path, doc)
-                # Refit uses the existing lane's decode mode and always returns to its gate.
+                # The receipt survives a Web crash even between saving settings and launching.
                 from common.lib import calib_ops
                 try:
+                    fit_overrides.save(self.run, overrides)
+                    doc["job"]["settings_saved"] = True
+                    self.clear_reviewed_flags(doc)
+                    doc["job"].update(phase="launching",
+                                      message=f"{self.stage_label}を再実行中。完了後にSlackの新しいQAで確認待ちになります")
+                    write_json(self.staging_path, doc)
                     hold = self.reopen_final_review(state_path, state, hold)
                     doc["job"]["hold_id"] = hold["id"]
                     write_json(self.staging_path, doc)
@@ -535,7 +591,8 @@ class App:
                     if not accepted:
                         raise RuntimeError(message)
                 except BaseException as error:
-                    doc["job"].update(status="failed", message=f"設定は保存済み。再実行の開始に失敗: {error}")
+                    prefix = "設定は保存済み。" if doc["job"]["settings_saved"] else "設定の保存完了を確認できません。"
+                    doc["job"].update(status="failed", message=f"{prefix}再実行の開始に失敗: {error}")
                     doc["fingerprint"] = self.fingerprint()
                     write_json(self.staging_path, doc)
                 return self.public(doc)
@@ -951,7 +1008,11 @@ def handler(app=None, t0_app=None, portal=None):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                # A lost reply never repeats the already completed operation.
+                return
 
         def valid_host(self):
             host = self.headers.get("Host", "").split(":")[0]

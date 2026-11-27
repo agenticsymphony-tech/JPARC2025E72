@@ -2,6 +2,11 @@
 from __future__ import annotations
 
 import os
+import socket
+import threading
+import time
+from functools import wraps
+from pathlib import Path
 from typing import Any, Optional
 
 LANE_HODO = "hodo"
@@ -219,3 +224,144 @@ def overlap_lanes(want: list[str] | set[str], busy: set[str]) -> list[str]:
     """Busy lanes that the request also wants, in LANE_ORDER."""
     want_set = {str(x) for x in want}
     return [lane for lane in LANE_ORDER if lane in want_set and lane in busy]
+
+#_____________________________________________________________________________
+def _process_snapshot(pid):
+    """Linux state/start time; distinguish missing processes from unreadable procfs."""
+    try:
+        fields = (Path("/proc") / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()
+        return fields[0], fields[19]
+    except FileNotFoundError:
+        return None
+    except (OSError, IndexError):
+        raise ValueError("process identity unavailable") from None
+
+
+def process_identity(run=None):
+    """Bind a dispatcher to a host and Linux process lifetime, not just a reused PID."""
+    identity = {"host": socket.gethostname().split(".")[0], "pid": os.getpid()}
+    if run is not None:
+        identity["heartbeat"] = str(worker_heartbeat_path(run))
+    try:
+        snapshot = _process_snapshot(identity["pid"])
+        if snapshot is not None:
+            identity["start_ticks"] = snapshot[1]
+        identity["boot_id"] = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except (OSError, ValueError):
+        pass
+    return identity
+
+
+def process_status(identity):
+    """Return alive/dead/unknown; never infer that a remote worker died."""
+    if not isinstance(identity, dict):
+        return "unknown"
+    host = identity.get("host")
+    if not isinstance(host, str) or host.split(".")[0] != socket.gethostname().split(".")[0]:
+        return "unknown"
+    pid = identity.get("pid")
+    ticks = identity.get("start_ticks")
+    if type(pid) is not int or pid <= 0 or not str(ticks or "").isdigit():
+        return "unknown"
+    try:
+        boot = identity.get("boot_id")
+        if boot and boot != Path("/proc/sys/kernel/random/boot_id").read_text().strip():
+            return "dead"
+        snapshot = _process_snapshot(pid)
+    except (OSError, ValueError):
+        return "unknown"
+    if snapshot is None or snapshot[0] in ("Z", "X") or snapshot[1] != str(ticks):
+        return "dead"
+    return "alive"
+
+#_____________________________________________________________________________
+def worker_heartbeat_path(run):
+    from . import config
+    path = Path(config.OUTPUT_DIR) / "calib" / f"run{int(run):05d}"
+    if active_lane():
+        path = path / "lanes" / active_lane()
+    return path / "worker_heartbeat.json"
+
+
+def heartbeat_status(identity, *, max_age=120.):
+    """Shared heartbeat can show remote activity/loss; loss never proves process death."""
+    import json
+    from . import config
+    if not isinstance(identity, dict) or not identity.get("heartbeat"):
+        return "unknown"
+    try:
+        path = Path(identity["heartbeat"])
+        if not path.resolve().is_relative_to((Path(config.OUTPUT_DIR)/"calib").resolve()):
+            return "unknown"
+        record = json.loads(path.read_text())
+        if record.get("owner") != identity:
+            return "unconfirmed"
+        if record.get("status") == "stopped":
+            return "stopped"
+        age = time.time()-float(record["epoch"])
+        if record.get("status") != "active":
+            return "unconfirmed"
+        if age > max_age:
+            return "stale"
+        return "active" if -30. <= age else "unconfirmed"
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return "unconfirmed"
+
+
+def with_worker_heartbeat(function):
+    """Keep a worker observable on shared storage while decode/fit/gate blocks."""
+    @wraps(function)
+    def wrapped(cfg, dry_run, *args, **kwargs):
+        if dry_run:
+            return function(cfg, dry_run, *args, **kwargs)
+        from .calib_state_io import write_json
+        owner = process_identity(cfg["run"])
+        path = Path(owner["heartbeat"])
+        stop = threading.Event()
+        def publish(status):
+            write_json(path, {"owner": owner, "status": status, "epoch": time.time()})
+        def pulse():
+            while not stop.wait(10.):
+                try:
+                    publish("active")
+                except OSError:
+                    # A lost storage connection is reported by the reader's age check.
+                    pass
+        publish("active")
+        thread = threading.Thread(target=pulse, daemon=True)
+        thread.start()
+        try:
+            return function(cfg, dry_run, *args, **kwargs)
+        finally:
+            stop.set()
+            thread.join(timeout=2.)
+            if not thread.is_alive():
+                try:
+                    publish("stopped")
+                except OSError:
+                    pass
+    return wrapped
+
+#_____________________________________________________________________________
+def waiter_identity(state, run):
+    """Recognize an older local waiter only when its command matches this run."""
+    owner = state.get("gate_waiter_owner")
+    if isinstance(owner, dict):
+        return owner
+    pid = state.get("gate_waiter_pid")
+    if not state.get("gate_waiter") or type(pid) is not int or pid <= 0:
+        return None
+    try:
+        arguments = (Path("/proc")/str(pid)/"cmdline").read_bytes().decode().split("\0")
+        if len(arguments) < 3 or not arguments[1].endswith("/calib_dispatch.py"):
+            return None
+        if not any(f"run{int(run):05d}" in Path(arg).parts for arg in arguments[2:] if arg):
+            return None
+        snapshot = _process_snapshot(pid)
+        if snapshot is None or snapshot[0] in ("Z", "X"):
+            return None
+        owner = process_identity()
+        owner.update(pid=pid, start_ticks=snapshot[1])
+        return owner
+    except (OSError, ValueError):
+        return None

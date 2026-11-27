@@ -739,6 +739,13 @@ def apply_decide(run, action, note="", hold_id=None, user_id=None):
             runner.fail(f"run{run:05d}: held state missing hold object")
         if hold_id and str(hold.get("id") or "") != str(hold_id):
             runner.fail(f"run{run:05d}: hold changed before decide")
+        owner = calib_lanes.waiter_identity(st, run)
+        if owner is not None:
+            st["gate_waiter_owner"] = owner
+        if st.get("gate_waiter") and calib_lanes.process_status(owner) == "dead":
+            st.pop("gate_waiter", None)
+            st.pop("gate_waiter_pid", None)
+            st.pop("gate_waiter_owner", None)
         if action == "resi-again":
             can_repeat_resi = calib_approval.step_can_repeat_resi(
                 hold.get("step"), st.get("opts"),
@@ -838,9 +845,11 @@ def mark_gate_waiter(run, *, waiting=True):
         if waiting:
             st["gate_waiter"] = True
             st["gate_waiter_pid"] = os.getpid()
+            st["gate_waiter_owner"] = calib_lanes.process_identity(run)
         else:
             st.pop("gate_waiter", None)
             st.pop("gate_waiter_pid", None)
+            st.pop("gate_waiter_owner", None)
         st["updated_at"] = utc_now()
         write_json(path, st)
         return st
@@ -988,6 +997,8 @@ def make_payload(run, index, name, opts, rc, finished, steps_hist, status,
         "steps": steps_hist,
         "updated_at": utc_now(),
     }
+    if status == "running":
+        payload["worker"] = calib_lanes.process_identity(run)
     if hold is not None:
         payload["hold"] = hold
     if hold_reason is not None:
@@ -1225,9 +1236,11 @@ def enter_held(run, payload, hold, event_type, cfg_steps=None):
     if hold.get("source") in ("step_gate", "exit_check") and payload.get("approval_mode") != "auto":
         payload["gate_waiter"] = True
         payload["gate_waiter_pid"] = os.getpid()
+        payload["gate_waiter_owner"] = calib_lanes.process_identity(run)
     elif payload.get("approval_mode") == "auto":
         payload["gate_waiter"] = False
         payload.pop("gate_waiter_pid", None)
+        payload.pop("gate_waiter_owner", None)
     payload["hold_requested"] = False
     payload["stop_requested"] = False
     if "hold_reason" in payload:
@@ -1647,7 +1660,7 @@ def apply_d5_again(run, expected_subject_sha, *, user_id=None, resume_cfg=None):
             if isinstance(item, int) and item < index
         ]
         for key in ("hold", "hold_reason", "gate_waiter", "waiter_pid",
-                    "gate_waiter_pid", "approval", "approval_post"):
+                    "gate_waiter_pid", "gate_waiter_owner", "approval", "approval_post"):
             state.pop(key, None)
         try:
             write_state(run, state, lane=lane)
@@ -2166,6 +2179,7 @@ def prepare_group_user_params(cfg, dry_run):
 
 
 #_____________________________________________________________________________
+@calib_lanes.with_worker_heartbeat
 def run_steps(cfg, dry_run, start_index, steps_hist, label):
     """Run cfg steps from start_index; exit via sys.exit."""
     if not dry_run and calib_lanes.active_lane() == calib_lanes.LANE_D5:

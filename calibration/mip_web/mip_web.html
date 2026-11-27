@@ -33,7 +33,20 @@ const clone=value=>JSON.parse(JSON.stringify(value));
 const label=key=>{const [det,seg,side,quantity]=key.split('-');return det.toUpperCase()+' seg'+seg+' '+(side==='t0'?'T0':side.toUpperCase()+(quantity?' · '+(quantityLabels[quantity]||quantity):''));};
 const format=value=>typeof value==='number'?Number(value.toPrecision(7)).toString():({auto:'Auto',fixed:'固定',gaussian:'Gaussian',landau:'Landau',function:'関数',range_mode:'範囲モード',mean:'統計値（平均）'}[value]||value);
 function showError(error){$('error').textContent=String(error.message||error);$('error').hidden=false;}
-async function api(path,body){const query=new URLSearchParams({mode:calibrationMode,run:targetRun??'__RUN__',particle:'__PARTICLE__',detector:calibrationDetector,quantity:calibrationQuantity});const response=await fetch(path+'?'+query,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json','X-MIP-Token':token}:{},body:body?JSON.stringify(body):undefined});const result=await response.json();if(!response.ok||result.error)throw new Error(result.error||'HTTP '+response.status);return result;}
+async function api(path,body){
+ const query=new URLSearchParams({mode:calibrationMode,run:targetRun??'__RUN__',particle:'__PARTICLE__',detector:calibrationDetector,quantity:calibrationQuantity});
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),body?120000:10000);
+ try{
+  const response=await fetch(path+'?'+query,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json','X-MIP-Token':token}:{},body:body?JSON.stringify(body):undefined,signal:controller.signal});
+  if(response.status===403)throw new Error('Webの接続セッションが変わりました。仮保存した内容はサーバーに残っています。ページを再読み込みしてください。');
+  const result=await response.json();
+  if(!response.ok||result.error)throw new Error(result.error||'HTTP '+response.status);
+  return result;
+ }catch(error){
+  if(error.name==='AbortError'||error instanceof TypeError)throw new Error('接続が切れたか応答がありません。~/calib.sh の接続を確認してください。再接続後に状態を取得します。Writeは自動で再送しません。');
+  throw error;
+ }finally{clearTimeout(timer);}
+}
 function request(extra={}){return {fingerprint:state.fingerprint,...extra};}
 async function action(task){if(requesting)return;requesting=true;$('error').hidden=true;$('busy').textContent='処理中…';updateButtons();try{await task();}catch(error){showError(error);}finally{requesting=false;$('busy').textContent='';updateButtons();}}
 function updateButtons(){
@@ -267,7 +280,34 @@ async function save(){if(!receipt)throw new Error('Fitまたは集計を完了�
 async function leave(next=drawOverview){if(dirty){leaveTarget=next;$('leave-help').textContent=receipt?'仮保存・破棄・編集を続ける、から選んでください。':'計算が完了していない変更は仮保存できません。前の仮保存があれば、その内容は残ります。';$('leave-dialog').showModal();updateButtons();return;}await next();}
 async function showReview(){review=await api('/review',request());applyState(review);$('review-rows').replaceChildren();for(const row of review.rows){const section=document.createElement('div');section.className='review-channel';const head=document.createElement('div');head.className='review-channel-head';const title=document.createElement('h3');title.textContent=label(row.key);const edit=document.createElement('button');edit.textContent='グラフを確認・編集';edit.onclick=()=>action(async()=>{if(row.detector&&row.quantity&&(row.detector!==state.detector||row.quantity!==state.quantity)){location.href=targetLocation(row.detector,row.quantity,row.key);return;}const index=(state.channel_keys||[]).indexOf(row.key),segment=+row.key.split('-')[1],newPage=index>=0?Math.floor(index/12):Math.floor(segment*(state.mode==='t0'?1:2)/12);if(newPage!==page){page=newPage;await drawOverview();}await open(row.key);});head.append(title,edit);section.append(head);if(row.statistics?.valid){const summary=document.createElement('p');summary.textContent=`採用する平均: ${format(row.statistics.mean)} ADC / 中央値: ${format(row.statistics.median)} ADC / 集計範囲: ${format(row.statistics.range[0])}〜${format(row.statistics.range[1])} ADC`;section.append(summary);}const table=document.createElement('table');const header=document.createElement('tr');for(const text of ['項目','変更前','変更後']){const cell=document.createElement('th');cell.textContent=text;header.append(cell);}table.append(header);for(const change of row.changes){const tr=document.createElement('tr');for(const value of change){const td=document.createElement('td');td.textContent=typeof value==='number'?String(value):format(value);tr.append(td);}table.append(tr);}if(!row.changes.length){const note=document.createElement('p');note.className='muted';note.textContent='値の変更はありません';section.append(note);}else section.append(table);$('review-rows').append(section);}const blockers=review.write_blockers||[];$('review-blockers').hidden=!blockers.length;$('review-blockers').textContent='まだ手直しが必要なチャンネル: '+blockers.join(', ')+(blockers.some(text=>text.includes('固定中'))?'。固定を解除するか、このchの仮保存を取り消してください。':'。成功した試fitを仮保存してからWriteしてください。');view('confirmation');updateButtons();}
 function waiting(job){$('workspace').hidden=job?.status==='running';$('waiting').hidden=job?.status!=='running';$('job-message').textContent=job?.message||'';}
-async function poll(){if(targetMismatch)return;if(requesting){setTimeout(poll,2500);return;}try{const next=await api('/state');if(requesting){setTimeout(poll,2500);return;}const oldFingerprint=state?.fingerprint,oldJob=state?.job?.status;const changedSource=oldFingerprint&&oldFingerprint!==next.fingerprint;applyState(next);waiting(next.job);if(next.job?.status==='failed'&&oldJob==='running')showError(next.job.message);if(changedSource&&next.job?.status!=='running'){if(dirty){$('notice').textContent='元のデータが変わったため、未保存の調整を破棄して表示を更新しました';$('notice').hidden=false;}channelCache.clear();dirty=false;receipt=null;invalidateCurve();await action(drawOverview);}else if(oldJob==='running'&&next.job?.status==='done'){channelCache.clear();await action(drawOverview);$('notice').textContent=next.job.message;$('notice').hidden=false;}}catch(error){showError(error);}setTimeout(poll,2500);}
+async function initialView(next){
+ applyState(next);
+ if(targetRun!==null&&Number(targetRun)!==state.run){targetMismatch=true;$('workspace').hidden=true;throw new Error('表示対象が変わりました。入口から対象runを選び直してください。');}
+ if(Object.keys(state.staged).length){$('notice').textContent='前回の仮保存を復元しました';$('notice').hidden=false;}
+ waiting(state.job);
+ if(state.job?.status!=='running')await action(async()=>{const focus=new URLSearchParams(location.search).get('channel'),index=(state.channel_keys||[]).indexOf(focus);if(index>=0)page=Math.floor(index/12);await drawOverview();if(index>=0)await open(focus);});
+ if(state.job?.status==='failed')showError(state.job.message);
+}
+async function poll(){
+ if(targetMismatch)return;
+ if(requesting){setTimeout(poll,2500);return;}
+ try{
+  const next=await api('/state');
+  if(requesting)return;
+  if(!state){await initialView(next);return;}
+  const oldFingerprint=state.fingerprint,oldJob=state.job?.status,changedSource=oldFingerprint!==next.fingerprint;
+  applyState(next);waiting(next.job);
+  if(changedSource&&next.job?.status!=='running'){
+   if(dirty){$('notice').textContent='元のデータが変わったため、未保存の調整を破棄して表示を更新しました';$('notice').hidden=false;}
+   channelCache.clear();dirty=false;receipt=null;invalidateCurve();await action(drawOverview);
+  }else if(oldJob==='running'&&next.job?.status!=='running'){
+   channelCache.clear();await action(drawOverview);
+   if(next.job?.status==='done'){$('notice').textContent=next.job.message;$('notice').hidden=false;}
+  }
+  if(next.job?.status==='failed'&&oldJob==='running')showError(next.job.message);
+ }catch(error){showError(error);}
+ finally{if(!targetMismatch)setTimeout(poll,2500);}
+}
 $('stage').onchange=()=>{location.href='/?'+new URLSearchParams({run:state.run,mode:$('stage').value,particle:state.particle});};
 $('detector').onchange=()=>{const target=(state.targets||[]).find(row=>row.detector===$('detector').value&&row.ready!==false);if(target)location.href=targetLocation(target.detector,target.quantity);};
 $('quantity').onchange=()=>{location.href=targetLocation(state.detector,$('quantity').value);};
@@ -281,5 +321,5 @@ $('remove').onclick=()=>$('remove-dialog').showModal();$('remove-cancel').onclic
 $('write').onclick=()=>action(async()=>{const result=await api('/write',request({revision:review.revision,hold_id:review.gate.hold_id}));applyState(result);waiting(result.job);if(result.job?.status==='failed')showError(result.job.message);});
 window.addEventListener('beforeunload',event=>{if(dirty){event.preventDefault();event.returnValue='';}});
 const theme=matchMedia('(prefers-color-scheme: dark)');theme.addEventListener('change',()=>{if(state&&state.job?.status!=='running')action(()=>screen==='editor'?drawEditor():screen==='overview'?drawOverview():Promise.resolve());});
-(async()=>{try{applyState(await api('/state'));if(targetRun!==null&&Number(targetRun)!==state.run){targetMismatch=true;$('workspace').hidden=true;throw new Error(`表示対象が変わりました。入口から対象runを選び直してください。`);}if(Object.keys(state.staged).length){$('notice').textContent='前回の仮保存を復元しました';$('notice').hidden=false;}waiting(state.job);if(state.job?.status!=='running')await action(async()=>{const focus=new URLSearchParams(location.search).get('channel'),index=(state.channel_keys||[]).indexOf(focus);if(index>=0)page=Math.floor(index/12);await drawOverview();if(index>=0)await open(focus);});}catch(error){showError(error);}setTimeout(poll,2500);})();
+(async()=>{try{await initialView(await api('/state'));}catch(error){showError(error);}setTimeout(poll,2500);})();
 </script></body></html>

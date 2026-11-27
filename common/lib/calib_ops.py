@@ -709,12 +709,15 @@ def run_dispatch(
             if blocked_reason:
                 return False, blocked_reason
         # Prefer in-process decide so lane state files are updated by hold_id.
+        decided = None
         try:
             sys.path.insert(0, str(DISPATCH_SCRIPT.parent))
             import calib_dispatch as cd  # noqa: WPS433
-            cd.apply_decide(
+            decided = cd.apply_decide(
                 run, action, note="", hold_id=hold_id, user_id=user_id,
             )
+            if isinstance(decided, dict):
+                waiter = bool(decided.get("gate_waiter"))
             ok_d, msg_d = True, f"decide {action}"
         except SystemExit as exc:
             code = exc.code if isinstance(exc.code, int) else 1
@@ -724,6 +727,12 @@ def run_dispatch(
         if not ok_d:
             return False, f"{command}: decide {action} failed: {msg_d}"
         if waiter:
+            from . import calib_lanes
+            if calib_lanes.process_status((decided or st).get("gate_waiter_owner")) == "unknown":
+                return True, (
+                    f"{command}: decide {action} recorded; worker location/liveness is unverified; "
+                    "waiting for a state update (no resume). Check the log if it does not start."
+                )
             return True, (
                 f"{command}: decide {action}; "
                 f"in-process waiter will continue (no resume)"

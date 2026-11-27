@@ -247,7 +247,7 @@ class CalibOpsTests(unittest.TestCase):
         st["gate_waiter_pid"] = 4242
         state_path.write_text(json.dumps(st) + "\n", encoding="utf-8")
         cd = self._import_calib_dispatch()
-        with mock.patch.object(cd, "apply_decide", return_value={"status": "held"}), \
+        with mock.patch.object(cd, "apply_decide", return_value={**st, "status": "stopped"}), \
              mock.patch.object(
                  self.ops.subprocess, "Popen",
                  return_value=mock.Mock(pid=99),
@@ -267,7 +267,7 @@ class CalibOpsTests(unittest.TestCase):
         st["gate_waiter"] = True
         state_path.write_text(json.dumps(st) + "\n", encoding="utf-8")
         cd = self._import_calib_dispatch()
-        with mock.patch.object(cd, "apply_decide", return_value={"status": "held"}), \
+        with mock.patch.object(cd, "apply_decide", return_value={**st, "status": "stopped"}), \
              mock.patch.object(
                  self.ops.subprocess, "Popen",
                  return_value=mock.Mock(pid=99),

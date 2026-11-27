@@ -302,7 +302,15 @@ class DispatchTests(unittest.TestCase):
         while time.time() < deadline:
             state, _path = self.find_held_state(source="step_gate")
             if state is not None:
-                return state
+                # State and progress are separate atomic publications.
+                progress = self.root / "out/calib/run00001/progress.jsonl"
+                try:
+                    rows = [json.loads(line) for line in progress.read_text().splitlines() if line.strip()]
+                except (OSError, json.JSONDecodeError):
+                    rows = []
+                if any(row.get("event") == "step_gate" and row.get("step") == state.get("step")
+                       and row.get("index") == state.get("index") for row in rows):
+                    return state
             time.sleep(0.05)
         states = []
         for path in self.iter_state_paths():
