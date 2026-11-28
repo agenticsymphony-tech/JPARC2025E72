@@ -1647,7 +1647,11 @@ namespace ana_helper {
         result.covariance_status = selected_covariance;
         result.fit_valid = selected_valid;
         result.fit_method = selected_valid ? selected_method : "invalid";
-        if (fit_state) *fit_state = describe_mip_fit(f_best, selected_status, selected_covariance);
+        if (fit_state) {
+            *fit_state = describe_mip_fit(f_best, selected_status, selected_covariance);
+            // These callable TF1 names (ped_g_/ped_l_) do not identify the model.
+            fit_state->function = selected_method;
+        }
         
         // Use actual maximum of the function as the representative peak (user suggestion)
         result.par[1] = f_best->GetMaximumX(fit_min, fit_max);
