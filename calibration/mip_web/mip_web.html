@@ -26,7 +26,25 @@ const calibrationQuantity=new URLSearchParams(location.search).get('quantity')||
 const quantityLabels={mip:'ADC MIP',pedestal:'ADC pedestal',tdc:'TDC peak',tot:'ToT peak',t0:'T0 offset'};
 const axisUnit=()=>state?.units||(state?.mode==='t0'?'ns':'ADC channel');
 function targetLocation(detector,quantity,channel){const query=new URLSearchParams({run:state.run,mode:'hdprm',particle:state.particle,detector,quantity});if(channel)query.set('channel',channel);return '/?'+query;}
-function targetControls(){const targets=state.targets||[];$('detector-control').hidden=$('quantity-control').hidden=state.mode==='t0';$('detector').replaceChildren();for(const det of [...new Set(targets.map(row=>row.detector))]){const option=document.createElement('option');option.value=det;option.textContent=det;$('detector').append(option);}$('detector').value=state.detector||'BH2';$('quantity').replaceChildren();for(const row of targets.filter(row=>row.detector===state.detector)){const option=document.createElement('option');option.value=row.quantity;option.textContent=quantityLabels[row.quantity]||row.quantity;option.disabled=row.ready===false;$('quantity').append(option);}$('quantity').value=state.quantity||'mip';}
+function syncTargetOptions(id,rows,value){
+ const select=$(id);
+ // Polling must not replace an open native menu or its pending selection.
+ if(document.activeElement===select&&select.options.length)return;
+ const actual=Array.from(select.options,option=>[option.value,option.textContent,option.disabled]);
+ if(JSON.stringify(actual)!==JSON.stringify(rows)){
+  select.replaceChildren(...rows.map(([key,text,disabled])=>{const option=document.createElement('option');option.value=key;option.textContent=text;option.disabled=disabled;return option;}));
+ }
+ if(select.value!==value)select.value=value;
+}
+function targetControls(){
+ const targets=state.targets||[];
+ $('detector-control').hidden=$('quantity-control').hidden=state.mode==='t0';
+ syncTargetOptions('detector',[...new Set(targets.map(row=>row.detector))].map(det=>{
+  const ready=targets.some(row=>row.detector===det&&row.ready!==false);
+  return [det,det+(ready?'':'（結果なし）'),!ready];
+ }),state.detector||'BH2');
+ syncTargetOptions('quantity',targets.filter(row=>row.detector===state.detector).map(row=>[row.quantity,quantityLabels[row.quantity]||row.quantity,row.ready===false]),state.quantity||'mip');
+}
 
 let targetMismatch=false;
 const clone=value=>JSON.parse(JSON.stringify(value));
