@@ -169,8 +169,12 @@ def calibration_inputs(yml):
         if not conf.is_file():
             continue
         binary = Path(str(entry.get("bin", defaults.get("bin", "")))).name
-        entry_keys = (set(input_check.D5_TRACKING_PARAM_KEYS)
-                      if binary == "D5Tracking" else keys)
+        if binary == "D5Tracking":
+            entry_keys = set(input_check.D5_TRACKING_PARAM_KEYS)
+        elif binary == "Hodoscope":
+            entry_keys = set(input_check.HODOSCOPE_PARAM_KEYS)
+        else:
+            entry_keys = keys
         for line in conf.read_text().splitlines():
             fields = line.split()
             if len(fields) >= 2 and fields[0].rstrip(":") in entry_keys:

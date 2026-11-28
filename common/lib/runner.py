@@ -17,7 +17,7 @@ from pathlib import Path
 
 from termcolor import colored
 
-from . import config
+from . import config, input_check
 from .input_check import check_input, stale_params
 from .param import backup_file  # noqa: F401  (re-exported for the front ends)
 
@@ -125,6 +125,8 @@ def input_root(run, tag, suffix, force):
     path = Path(group_input) if group_input else config.DATA_DIR / f"run{run:05d}_{tag}.root"
     if not path.exists():
         fail(f"{path} not found (create_runlist.py for {tag}, then decode)")
+    if tag == "Hodo":
+        return checked_root(path, suffix, force, keys=input_check.HODOSCOPE_PARAM_KEYS)
     return checked_root(path, suffix, force)
 
 

@@ -80,7 +80,8 @@ class HodoChainRunlistTests(unittest.TestCase):
         myrun.chmod(0o755)
         user_dir = self.root / "param/USER/e72"
         user_dir.mkdir(parents=True)
-        tpl = self.root / "param/USER/UserParam_e72_20251104"
+        tpl = self.root / "param/USER/example/UserParam_e72_example"
+        tpl.parent.mkdir(parents=True)
         tpl.write_text(
             "BHT_TDC 100 200\nBHT_TDC_Pi 100 150\nBHT_TDC_K 150 200\n"
             "BH2_TDC 10 20\nBAC_TDC 10 20\nHTOF_TDC 10 20\n"
