@@ -30,8 +30,8 @@ def _workdir(doc):
     return Path(str(doc.get("WORKDIR", config.ANALYZER_DIR))).expanduser()
 
 
-def find_conf_for_root(root_path):
-    """Conf (absolute Path) of the runlist entry that writes root_path, or None."""
+def _find_conf_context(root_path):
+    """Matching analyzer conf and its runlist WORKDIR, including DEFAULT values."""
     target = Path(root_path).resolve()
     for yml in sorted(RUNLIST_DIR.glob("**/*.yml")):
         try:
@@ -40,27 +40,41 @@ def find_conf_for_root(root_path):
             continue
         if not isinstance(doc, dict) or not isinstance(doc.get("RUN"), dict):
             continue
+        defaults = doc.get("DEFAULT") or {}
+        if not isinstance(defaults, dict):
+            continue
         wd = _workdir(doc)
         for entry in doc["RUN"].values():
-            if not isinstance(entry, dict) or "root" not in entry or "conf" not in entry:
+            if not isinstance(entry, dict) or "root" not in entry:
+                continue
+            name = entry.get("conf", defaults.get("conf"))
+            if not name:
                 continue
             root = Path(str(entry["root"])).expanduser()
             if not root.is_absolute():
                 root = wd / root
             if root.resolve() == target:
-                conf = Path(str(entry["conf"])).expanduser()
-                return conf if conf.is_absolute() else wd / conf
+                conf = Path(str(name)).expanduser()
+                return (conf if conf.is_absolute() else wd / conf), wd
     return None
 
 
-def read_conf_params(conf_path, keys=CALIB_PARAM_KEYS):
+#_____________________________________________________________________________
+def find_conf_for_root(root_path):
+    """Conf (absolute Path) of the runlist entry that writes root_path, or None."""
+    context = _find_conf_context(root_path)
+    return context[0] if context is not None else None
+
+
+def read_conf_params(conf_path, keys=CALIB_PARAM_KEYS, *, workdir=None):
     """{key: absolute Path} for the given param keys of an analyzer conf."""
     params = {}
+    workdir = config.ANALYZER_DIR if workdir is None else Path(workdir).expanduser()
     for line in Path(conf_path).read_text().splitlines():
         f = line.split()
         if len(f) >= 2 and f[0].rstrip(":") in keys:
-            p = Path(f[1])
-            params[f[0].rstrip(":")] = p if p.is_absolute() else config.ANALYZER_DIR / p
+            p = Path(f[1]).expanduser()
+            params[f[0].rstrip(":")] = p if p.is_absolute() else workdir / p
     return params
 
 
@@ -87,11 +101,14 @@ def stale_params(root_path, suffix, keys=CALIB_PARAM_KEYS):
     if not root_path.exists():
         return []
     real = root_path.resolve()
-    conf = find_conf_for_root(real)
-    if conf is None or not conf.exists():
+    context = _find_conf_context(real)
+    if context is None:
+        return []
+    conf, workdir = context
+    if not conf.exists():
         return []
     t_root = real.stat().st_mtime
-    return [f"{k}: {p}" for k, p in read_conf_params(conf, keys).items()
+    return [f"{k}: {p}" for k, p in read_conf_params(conf, keys, workdir=workdir).items()
             if p.exists() and p.stat().st_mtime > t_root + 1.0]
 
 

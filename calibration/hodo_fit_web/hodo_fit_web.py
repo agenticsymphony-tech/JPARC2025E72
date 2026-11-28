@@ -17,7 +17,7 @@ import uproot
 
 MYANALYSIS = Path(__file__).resolve().parents[2]
 sys.path.append(str(MYANALYSIS))
-from common.lib import channel_flags, config, fit_overrides, hodo_group, runner  # noqa: E402
+from common.lib import channel_flags, config, fit_overrides, hodo_group, input_check, runner  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 HTML = HERE / "hodo_fit_web.html"
@@ -103,7 +103,10 @@ def refit_bh2(run: int, suffix: str) -> tuple[bool, str]:
     except SystemExit as exc:
         return False, str(exc)
     group = hodo_group_for_run(run)
-    root = runner.checked_root(hodo_root(run, suffix), suffix, force=False)
+    root = runner.checked_root(
+        hodo_root(run, suffix), suffix, force=False,
+        keys=input_check.HODOSCOPE_PARAM_KEYS,
+    )
     env = os.environ.copy()
     if group:
         env["E72_HODO_GROUP_INPUT_ROOT"] = str(root)
@@ -246,7 +249,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {"ok": False, "message": str(exc)})
                 return
             group = hodo_group_for_run(run)
-            root = runner.checked_root(hodo_root(run, suffix), suffix, force=False)
+            root = runner.checked_root(
+                hodo_root(run, suffix), suffix, force=False,
+                keys=input_check.HODOSCOPE_PARAM_KEYS,
+            )
             env = os.environ.copy()
             if group:
                 env["E72_HODO_GROUP_INPUT_ROOT"] = str(root)
