@@ -4,7 +4,7 @@
 :root{color-scheme:light dark;--bg:light-dark(#fff,#171c23);--fg:light-dark(#253141,#e5edf6);--muted:light-dark(#536171,#b5bfcc);--soft:light-dark(#f3f5f8,#252d38);--line:light-dark(#d5dce5,#435064);--blue:light-dark(#17659f,#88c6fb);--blue-text:light-dark(#fff,#10273c);--orange:light-dark(#ad5913,#efb370);--green:light-dark(#267447,#8fdbaf);--red:light-dark(#aa3027,#ffa19a)}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}header{background:var(--soft);padding:14px 24px;display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}h1{font-size:21px;margin:0;font-weight:500}h2{font-size:19px;font-weight:500;margin:0 0 12px}h3{font-size:16px;font-weight:500;margin:14px 0 8px}main{max-width:1440px;margin:auto;padding:16px 24px}button,input,select{font:inherit;color:var(--fg)}button,select,input[type=number]{background:var(--bg);border:1px solid var(--line);border-radius:5px;padding:7px 11px}button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button.primary{background:var(--blue);color:var(--blue-text);border-color:var(--blue)}button.danger{color:var(--red)}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--blue);outline-offset:3px}input[type=range]{width:100%;accent-color:var(--blue)}[hidden]{display:none!important}.toolbar,.actions{display:flex;gap:12px;flex-wrap:wrap;align-items:center}.toolbar{margin-bottom:16px}.actions{margin:16px 0}.spacer{margin-left:auto}.muted{color:var(--muted);font-size:13px}.notice{background:var(--soft);padding:10px 14px;margin-bottom:12px}.error{color:var(--red)}.success{color:var(--green)}#grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px 14px}.tile{min-width:0}.tilehead{display:flex;justify-content:space-between;gap:8px;align-items:center}.tilehead button{padding:4px 8px}.status{font-size:12px;color:var(--muted)}.smallplot{height:200px;width:100%;cursor:pointer}.pagination{display:flex;justify-content:center;align-items:center;gap:14px;margin-top:20px}.edit-layout{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(300px,1fr);gap:24px;margin-top:16px}#plot{width:100%;height:520px;position:relative}.fit-range-drag{position:absolute;pointer-events:none;z-index:10;background:var(--blue);opacity:.18;border:1px solid var(--blue)}.selectors{display:flex;gap:14px;flex-wrap:wrap}.selectors label{flex:1;display:flex;flex-direction:column;gap:4px}.formula{margin:12px 0;font-family:monospace}.parameter{margin:13px 0}.paramhead{display:flex;justify-content:space-between;align-items:center;gap:12px}.paramhead input{width:125px;min-width:0;font-variant-numeric:tabular-nums}.legend{display:flex;gap:18px;flex-wrap:wrap}.curve-key{color:var(--orange)}.comparison{display:block;margin:14px 0}table{border-collapse:collapse;width:100%;margin:12px 0}th,td{padding:10px;text-align:left;border-bottom:1px solid var(--line);overflow-wrap:anywhere}th{font-weight:500}td{font-variant-numeric:tabular-nums}.wait{padding:50px 16px;text-align:center}.wait h2{color:var(--blue)}dialog{max-width:min(520px,calc(100% - 24px));border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);padding:24px}dialog::backdrop{background:rgb(0 0 0/.4)}.dialog-actions{display:flex;gap:12px;flex-wrap:wrap}.review-channel{margin-top:24px}.review-channel-head{display:flex;gap:12px;align-items:center;flex-wrap:wrap}#busy{color:var(--blue)}
 @media(max-width:900px){#grid{grid-template-columns:repeat(2,minmax(0,1fr))}.edit-layout{grid-template-columns:1fr}#plot{height:400px}}@media(max-width:480px){header{padding:12px}main{padding:14px 12px}.smallplot{height:170px}.tilehead{display:block}.tilehead button{width:100%}#plot{height:320px}th,td{padding:6px}}@media(pointer:coarse){button,select,input{min-height:44px}}
 </style></head><body>
-<header><h1 id="page-title">ADC MIP 調整 · BH2</h1><span id="run-label"></span><a href="/">runを選び直す</a></header>
+<header><h1 id="page-title">ADC MIP 調整 · BH2</h1><span id="run-label"></span><a id="choose-run" href="/">runを選び直す</a></header>
 <main><section class="notice"><div id="target-context"></div><details><summary>入力と保存先</summary><div id="source-context" style="overflow-wrap:anywhere"></div></details></section><div id="error" class="notice error" role="alert" hidden></div><div id="notice" class="notice" hidden></div><div id="busy" role="status" aria-live="polite"></div>
 <section id="waiting" class="wait" hidden><h2>校正を再実行しています</h2><p id="job-message"></p><p class="muted">完了後、新しい結果の一覧に戻ります。Slackに届くQAを確認してください。</p></section>
 <div id="workspace"><div class="toolbar"><label>校正段階 <select id="stage"><option value="hdprm">Hodo ADC / TDC</option><option value="t0">BH2 T0 offset</option></select></label><label id="detector-control">検出器 <select id="detector"></select></label><label id="quantity-control">調整項目 <select id="quantity"></select></label><span id="location">全チャンネル</span><label id="plot-view-control">表示範囲 <select id="plot-view"><option value="fit">Fit / 集計範囲</option><option value="wide">広く表示</option></select></label><label>Y軸 <select id="scale"><option value="linear">Linear</option><option value="log">Log</option></select></label><span class="spacer" id="pending">仮保存 0 ch</span><button id="review" class="primary" disabled>Writeする内容を確認</button></div>
@@ -101,7 +101,30 @@ function layout(small=false){const style=getComputedStyle(document.documentEleme
 // Plotly needs resolved RGB values rather than CSS light-dark expressions.
 function color(name){const element=document.createElement('span');element.style.color=`var(${name})`;document.body.append(element);const value=getComputedStyle(element).color;element.remove();return value;}
 function plotLayout(small=false){const result=layout(small);result.paper_bgcolor=color('--bg');result.plot_bgcolor=color('--bg');result.font.color=color('--fg');result.xaxis.gridcolor=result.yaxis.gridcolor=color('--line');return result;}
-function traces(channel,curve=[]){return [{x:channel.x,y:channel.counts,type:'scatter',mode:'lines',line:{shape:'hv',width:1,color:color('--fg')},hovertemplate:('%{x} '+axisUnit())+'<br>Counts %{y}<extra></extra>'},...(curve.length?[{x:curve.map(pair=>pair[0]),y:curve.map(pair=>pair[1]),type:'scatter',mode:'lines',line:{color:color('--orange'),width:2},hovertemplate:('%{x:.4f} '+axisUnit())+'<br>Fit %{y:.2f}<extra></extra>'}]:[])];}
+function histogramTrace(channel){
+ const counts=channel.counts||[],centers=channel.x||[];
+ let edges=channel.edges;
+ if(!Array.isArray(edges)&&centers.length){
+  if(centers.length===1)edges=channel.bounds;
+  else{
+   const width=centers[1]-centers[0];
+   if(width>0&&centers.every((x,i)=>i===0||Math.abs(x-centers[i-1]-width)<=Math.abs(width)*1.e-7)){
+    edges=centers.map(x=>x-width/2);edges.push(centers[centers.length-1]+width/2);
+   }
+  }
+ }
+ const valid=Array.isArray(edges)&&edges.length===counts.length+1&&edges.every((x,i)=>Number.isFinite(x)&&(i===0||x>edges[i-1]));
+ const trace={type:'scatter',mode:'lines',line:{shape:valid?'hv':'linear',width:1,color:color('--fg')}};
+ if(valid&&counts.length){
+  trace.x=edges;trace.y=[...counts,counts[counts.length-1]];
+  trace.customdata=counts.map((_,i)=>[edges[i],edges[i+1]]);trace.customdata.push(trace.customdata[trace.customdata.length-1]);
+  trace.hovertemplate='[%{customdata[0]:.6g}, %{customdata[1]:.6g}) '+axisUnit()+'<br>Counts %{y}<extra></extra>';
+ }else{
+  trace.x=centers;trace.y=counts;trace.hovertemplate='%{x} '+axisUnit()+'<br>Counts %{y}<extra></extra>';
+ }
+ return trace;
+}
+function traces(channel,curve=[]){return [histogramTrace(channel),...(curve.length?[{x:curve.map(pair=>pair[0]),y:curve.map(pair=>pair[1]),type:'scatter',mode:'lines',line:{color:color('--orange'),width:2},hovertemplate:('%{x:.4f} '+axisUnit())+'<br>Fit %{y:.2f}<extra></extra>'}]:[])];}
 function zoomRange(channel,result){const bounds=channel.bounds||[0,4096];
  if($('plot-view').value==='fit'){
   const interval=result?.function==='mean'&&result.statistics?.valid?result.statistics.window:result?.range;
@@ -303,6 +326,14 @@ async function drawEditor(){
 function fitRejection(result){const messages={peak_at_range_boundary:'ピークがFit範囲の端に張り付いています。ピークの両側が入る範囲と初期値を指定してください。',width_at_limit:'幅が許容範囲の端に張り付いており、ピーク幅を決められていません。範囲と初期値を見直してください。'};return messages[result.rejection_reason]||'';}
 async function fit(){for(const input of $('editor').querySelectorAll('input[type=number]')){if(input.value===''||!input.checkValidity())throw new Error('パラメータと範囲に有効な数値を入力してください');}clearTimeout(curveTimer);curveSequence++;const result=await api('/fit',request({key:selected,settings}));receipt=result.receipt||null;activeFunction=result.function;fitCurve=result.curve;currentStatistics=result.statistics||null;dirty=true;$('compare').checked=false;if(result.success){settings=clone(result.settings);controls();$('fit-status').textContent=result.function==='mean'?`集計完了 · 平均 ${format(result.statistics.mean)} / 中央値 ${format(result.statistics.median)} ADC`:`Fit成功 · ${format(result.function)} · ROOT status=${result.status}, covariance=${result.covariance} · スライダーを結果に更新`;$('fit-status').className='success';}else{$('fit-status').textContent=settings.function==='mean'?'集計範囲に有効なイベントがありません。仮保存できません。':`Fit失敗 · ROOT status=${result.status}, covariance=${result.covariance}, NDF=${result.ndf}。仮保存できません。`;$('fit-status').className='error';const reason=fitRejection(result);if(reason)$('fit-status').textContent+=' '+reason;}$('curve-label').textContent=result.function==='mean'?'統計値: 範囲・平均・中央値':'曲線: 今回のFit結果';await drawEditor();updateButtons();}
 async function save(){if(!receipt)throw new Error('Fitまたは集計を完了してから仮保存してください');const next=await api('/stage',request({key:selected,receipt}));applyState(next);dirty=false;receipt=null;$('fit-status').textContent='このチャンネルを仮保存しました。ブラウザを閉じても復元できます。';updateButtons();}
+function restoreTargetSelections(){
+ if(!state)return;
+ $('stage').value=state.mode||'hdprm';$('detector').value=state.detector||'BH2';$('quantity').value=state.quantity||'mip';
+}
+async function navigateTarget(url){
+ restoreTargetSelections();
+ await leave(()=>{location.href=url;});
+}
 async function leave(next=drawOverview){if(dirty){leaveTarget=next;$('leave-help').textContent=receipt?'仮保存・破棄・編集を続ける、から選んでください。':'計算が完了していない変更は仮保存できません。前の仮保存があれば、その内容は残ります。';$('leave-dialog').showModal();updateButtons();return;}await next();}
 async function showReview(){review=await api('/review',request());applyState(review);$('review-rows').replaceChildren();for(const row of review.rows){const section=document.createElement('div');section.className='review-channel';const head=document.createElement('div');head.className='review-channel-head';const title=document.createElement('h3');title.textContent=label(row.key);const edit=document.createElement('button');edit.textContent='グラフを確認・編集';edit.onclick=()=>action(async()=>{if(row.detector&&row.quantity&&(row.detector!==state.detector||row.quantity!==state.quantity)){location.href=targetLocation(row.detector,row.quantity,row.key);return;}const index=(state.channel_keys||[]).indexOf(row.key),segment=+row.key.split('-')[1],newPage=index>=0?Math.floor(index/12):Math.floor(segment*(state.mode==='t0'?1:2)/12);if(newPage!==page){page=newPage;await drawOverview();}await open(row.key);});head.append(title,edit);section.append(head);if(row.statistics?.valid){const summary=document.createElement('p');summary.textContent=`採用する平均: ${format(row.statistics.mean)} ADC / 中央値: ${format(row.statistics.median)} ADC / 集計範囲: ${format(row.statistics.range[0])}〜${format(row.statistics.range[1])} ADC`;section.append(summary);}const table=document.createElement('table');const header=document.createElement('tr');for(const text of ['項目','変更前','変更後']){const cell=document.createElement('th');cell.textContent=text;header.append(cell);}table.append(header);for(const change of row.changes){const tr=document.createElement('tr');for(const value of change){const td=document.createElement('td');td.textContent=typeof value==='number'?String(value):format(value);tr.append(td);}table.append(tr);}if(!row.changes.length){const note=document.createElement('p');note.className='muted';note.textContent='値の変更はありません';section.append(note);}else section.append(table);$('review-rows').append(section);}const blockers=review.write_blockers||[];$('review-blockers').hidden=!blockers.length;$('review-blockers').textContent='まだ手直しが必要なチャンネル: '+blockers.join(', ')+(blockers.some(text=>text.includes('固定中'))?'。固定を解除するか、このchの仮保存を取り消してください。':'。成功した試fitを仮保存してからWriteしてください。');view('confirmation');updateButtons();}
 function waiting(job){$('workspace').hidden=job?.status==='running';$('waiting').hidden=job?.status!=='running';$('job-message').textContent=job?.message||'';}
@@ -325,7 +356,7 @@ async function poll(){
   applyState(next);waiting(next.job);
   if(changedSource&&next.job?.status!=='running'){
    if(dirty){$('notice').textContent='元のデータが変わったため、未保存の調整を破棄して表示を更新しました';$('notice').hidden=false;}
-   channelCache.clear();dirty=false;receipt=null;invalidateCurve();await action(drawOverview);
+   if($('leave-dialog').open)$('leave-dialog').close();leaveTarget=drawOverview;channelCache.clear();dirty=false;receipt=null;invalidateCurve();await action(drawOverview);
   }else if(oldJob==='running'&&next.job?.status!=='running'){
    channelCache.clear();await action(drawOverview);
    if(next.job?.status==='done'){$('notice').textContent=next.job.message;$('notice').hidden=false;}
@@ -334,9 +365,10 @@ async function poll(){
  }catch(error){showError(error);}
  finally{if(!targetMismatch)setTimeout(poll,2500);}
 }
-$('stage').onchange=()=>{location.href='/?'+new URLSearchParams({run:state.run,mode:$('stage').value,particle:state.particle});};
-$('detector').onchange=()=>{const target=(state.targets||[]).find(row=>row.detector===$('detector').value&&row.ready!==false);if(target)location.href=targetLocation(target.detector,target.quantity);};
-$('quantity').onchange=()=>{location.href=targetLocation(state.detector,$('quantity').value);};
+$('choose-run').onclick=event=>{if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;event.preventDefault();action(()=>navigateTarget('/'));};
+$('stage').onchange=()=>{const url='/?'+new URLSearchParams({run:state.run,mode:$('stage').value,particle:state.particle});action(()=>navigateTarget(url));};
+$('detector').onchange=()=>{const target=(state.targets||[]).find(row=>row.detector===$('detector').value&&row.ready!==false);if(target)action(()=>navigateTarget(targetLocation(target.detector,target.quantity)));else restoreTargetSelections();};
+$('quantity').onchange=()=>{const url=targetLocation(state.detector,$('quantity').value);action(()=>navigateTarget(url));};
 $('prev').onclick=()=>action(async()=>{page--;await drawOverview();});$('next').onclick=()=>action(async()=>{page++;await drawOverview();});$('back').onclick=()=>action(leave);$('fit').onclick=()=>action(fit);$('save').onclick=()=>action(save);$('review').onclick=()=>action(()=>leave(showReview));$('review-back').onclick=()=>action(drawOverview);
 $('function').onchange=()=>{settings.function=$('function').value;if(activeFunction==='mean'&&settings.function!=='mean')activeFunction='gaussian';controls();changed();};$('slider-scale').onchange=()=>controls();
 $('plot-view').onchange=()=>action(()=>screen==='editor'?drawEditor():drawOverview());

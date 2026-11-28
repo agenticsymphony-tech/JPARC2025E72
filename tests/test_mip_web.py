@@ -244,6 +244,8 @@ class MipWebTests(unittest.TestCase):
         self.assertEqual(output, self.app.fit_input())
         result = self.app.overview({"fingerprint": self.source, "page": 0})
         self.assertEqual([1., 5., 9., 13.], result["channels"][0]["counts"])
+        self.assertEqual([0., 2., 4., 6., 8.], result["channels"][0]["edges"])
+        self.assertEqual([1., 3., 5., 7.], result["channels"][0]["x"])
 
     def test_legacy_result_without_histograms_requires_refit(self):
         self.saved_fit()

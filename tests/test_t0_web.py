@@ -77,6 +77,10 @@ class T0WebTests(unittest.TestCase):
         self.assertEqual(12,len(overview['channels']))
         self.assertEqual(2,overview['pages'])
         self.assertEqual(666,len(overview['channels'][0]['counts']))
+        edges=overview['channels'][0]['edges']
+        self.assertEqual(667,len(edges))
+        self.assertAlmostEqual(-10.,edges[0])
+        self.assertAlmostEqual(9.98,edges[-1])
         self.assertEqual(-10.,overview['channels'][0]['bounds'][0])
         self.assertEqual('gaussian',self.app.edit(self.request)['initial']['function'])
 

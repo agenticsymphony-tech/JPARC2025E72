@@ -338,7 +338,7 @@ class App:
                     counts = counts[:used].reshape(-1, rebin).sum(axis=1)
                     edges = edges[:used+1:rebin]
                     channels.append({"key": key, "label": f"BH2 seg{segment} {side}",
-                                     "x": ((edges[:-1] + edges[1:])/2).tolist(), "counts": counts.tolist(),
+                                     "x": ((edges[:-1] + edges[1:])/2).tolist(), "counts": counts.tolist(), "edges": edges.tolist(),
                                      "bounds": [float(edges[0]), float(edges[-1])],
                                      "automatic": self.automatic(key, doc["fingerprint"])})
             self.require_current(request, self.document())
@@ -830,7 +830,7 @@ class HodoApp(App):
                     counts = counts[:used].reshape(-1, rebin).sum(axis=1)
                     edges = edges[:used+1:rebin]
                     channels.append({"key": key, "label": self.channel_label(key),
-                                     "x": (.5*(edges[:-1]+edges[1:])).tolist(), "counts": counts.tolist(),
+                                     "x": (.5*(edges[:-1]+edges[1:])).tolist(), "counts": counts.tolist(), "edges": edges.tolist(),
                                      "bounds": [float(edges[0]), float(edges[-1])],
                                      "needs_review": key in flags,
                                      "review_reason": (flags.get(key) or {}).get("reason", ""),
@@ -1042,7 +1042,7 @@ def handler(app=None, t0_app=None, portal=None):
                 if portal is not None and path == "/runs":
                     self.send({"runs": portal.available()})
                     return
-                if portal is not None and path == "/" and "run" not in query and portal.default_run is None:
+                if portal is not None and path == "/" and "run" not in query:
                     self.send((HERE / "calib_portal.html").read_bytes(), "text/html; charset=utf-8")
                     return
                 if path == "/plotly.min.js":

@@ -121,6 +121,24 @@ class PortalTests(unittest.TestCase):
         web.write_json(path, {"status": "held", "calib_particle": "kaon"})
         self.assertEqual("K", self.portal.resolve({"run": ["12"]}).particle)
 
+    def test_default_run_launcher_can_return_to_picker(self):
+        self.portal.default_run=12
+        server=web.ThreadingHTTPServer(("127.0.0.1",0),web.handler(portal=self.portal))
+        worker=threading.Thread(target=server.serve_forever,daemon=True)
+        worker.start()
+        try:
+            base=f"http://127.0.0.1:{server.server_port}"
+            with urllib.request.urlopen(base+"/") as response:
+                self.assertEqual((web.HERE/"calib_portal.html").read_text(),response.read().decode())
+            with urllib.request.urlopen(base+"/?run=12&particle=Pi") as response:
+                page=response.read().decode()
+            self.assertIn('id="detector"',page)
+            self.assertNotIn("__TOKEN__",page)
+        finally:
+            server.shutdown()
+            server.server_close()
+            worker.join(timeout=5)
+
     def test_invalid_context_never_creates_a_workspace(self):
         for query in ({}, {"run": ["../12"]}, {"run": ["12", "13"]}, {"run": ["99999"]},
                       {"run": ["12"], "mode": ["unknown"]}, {"run": ["12"], "particle": ["Proton"]}):

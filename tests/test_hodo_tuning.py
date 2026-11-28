@@ -176,6 +176,10 @@ class HodoReviewTests(unittest.TestCase):
         path = self.app.base/"qa_manifests/qa.json"
         web.write_json(path, manifest)
         self.assertEqual(source.resolve(), self.app.fit_input())
+        row=self.app.overview(self.request(page=0))["channels"][0]
+        self.assertEqual(np.linspace(0.,2000000.,11).tolist(),row["edges"])
+        self.assertEqual([1.]*10,row["counts"])
+        self.assertEqual(100000.,row["x"][0])
         manifest["input_token"] += "-changed"
         web.write_json(path, manifest)
         with self.assertRaisesRegex(ValueError, "一致"):
