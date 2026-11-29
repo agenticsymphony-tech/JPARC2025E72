@@ -78,5 +78,27 @@ class UnpackFingerprintTests(unittest.TestCase):
         self.assertEqual(recorded["UNPACK"],fallback["UNPACK"])
         self.assertEqual(recorded["UNPACK_SCHEMA"],fallback["UNPACK_SCHEMA"])
 
+
+    def test_generated_recovery_tag_matches_original_schema_fingerprint(self):
+        original="/project/runmanager/tmp/tmpabc/hodo_run00001_run00001_Hodo_hdphc_K.xsd"
+        recovery="/project/runmanager/tmp/tmpother/hodo_run00001_cw06restart_20261130_zdkqe_jq_run00001_Hodo_hdphc_K.xsd"
+        self.assertEqual(self.fingerprint(original), self.fingerprint(recovery))
+        self.assertEqual(monitor._stable_unpack_content(XML.format(schema=original)),
+                         XML.format(schema=original.replace("tmpabc", "<generated>")))
+
+    def test_recovery_does_not_hide_control_or_schema_content_changes(self):
+        recovery="/project/runmanager/tmp/tmpother/hodo_run00001_retry_xxxxxxxx_run00001_Hodo_hdphc_K.xsd"
+        initial=self.fingerprint(recovery)
+        for before,after in (("<skip>0","<skip>1"),("50000","25000"),('check="false"','check="true"')):
+            self.assertNotEqual(initial,self.fingerprint(recovery,**{before:after}))
+        self.schema.write_text("<schema changed='yes'/>")
+        self.assertNotEqual(initial,self.fingerprint(recovery))
+
+    def test_recovery_looking_name_outside_generated_directory_remains_distinct(self):
+        original="/project/runmanager/tmp/permanent/hodo_run00001_run00001_Hodo_hdphc_K.xsd"
+        recovery="/project/runmanager/tmp/permanent/hodo_run00001_retry_xxxxxxxx_run00001_Hodo_hdphc_K.xsd"
+        self.assertNotEqual(self.fingerprint(original),self.fingerprint(recovery))
+
+
 if __name__=="__main__":
     unittest.main()

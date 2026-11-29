@@ -57,6 +57,37 @@ class PrerequisiteTests(unittest.TestCase):
                     cd.apply_decide(2977, "continue", hold_id=hold["id"])
                 self.assertEqual(cd.read_state(2977)["status"], "held")
 
+
+    def test_changed_or_unverifiable_phc_input_cannot_be_skipped(self):
+        for reason in ("phc_input_changed: parameters=UNPACK",
+                       "phc_input_integrity_unavailable: missing required input"):
+            with self.subTest(reason=reason):
+                hold=self.held(reason)
+                with self.assertRaises(SystemExit):
+                    cd.apply_decide(2977,"continue",hold_id=hold["id"])
+                self.assertIsNone(cd.read_state(2977)["hold"].get("decision"))
+                session=self.output/"calib/run02977/calib_session.yml"
+                session.write_text("run: 2977\nsteps: [dc_t0]\n")
+                accepted,_=calib_ops.run_dispatch("proceed",2977,hold_id=hold["id"])
+                self.assertFalse(accepted)
+                blocks=calib_approval.exit_check_action_blocks(
+                    2977,"hodo_hdphc",0,hold["id"],lane="hodo",reason=reason)
+                buttons=[button["action_id"] for block in blocks if block["type"]=="actions" for button in block["elements"]]
+                self.assertNotIn("calib_step_proceed",buttons)
+                self.assertIn("calib_step_refit",buttons)
+
+    def test_phc_gate_labels_the_last_completed_round(self):
+        from common.lib import hodo_hdphc_rounds
+        with mock.patch.dict(os.environ,{"E72_CALIB_LANE":"hodo"}):
+            path=self.output/"calib/run02977/lanes/hodo/calib_dispatch_state.json"
+            write_json(path,dict(step="hodo_hdphc",index=5,opts={"hdphc_round":4},plan={"steps":[]}))
+            progress=dict(comparisons=[],best_round=None,finished=False)
+            with mock.patch.object(hodo_hdphc_rounds,"load_journal",return_value=[dict(round=2,ok=True,width=.483)]), \
+                    mock.patch.object(hodo_hdphc_rounds,"adaptive_progress",return_value=progress):
+                text=calib_approval.gate_context(2977,"hodo_hdphc",5,lane="hodo")
+            self.assertIn("第2ラウンド",text)
+            self.assertNotIn("今回の参考幅",text)
+
     def sealed_qa(self):
         exec_id = "20261111T000000Z_test"
         directory = qa_session.manifest_dir(2977)

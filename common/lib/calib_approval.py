@@ -1119,7 +1119,11 @@ def gate_context(run: int, step: str, index: int, *, lane="") -> str:
             max_rounds=max((int((item.get("opts") or {}).get("hdphc_round", 0)) for item in plan), default=10) or 10,
         )
         if journal and journal[-1].get("ok") and hodo_hdphc_rounds.width_ok(journal[-1].get("width")):
-            lines.append(f"今回の参考幅（全有効segment）: {journal[-1]['width']:.4f}")
+            completed_round = int(journal[-1]["round"])
+            current_round = opts.get("hdphc_round")
+            label = ("今回の参考幅" if current_round == completed_round
+                     else f"直近完了の第{completed_round}ラウンドの参考幅")
+            lines.append(f"{label}（全有効segment）: {journal[-1]['width']:.4f}")
         if progress["comparisons"]:
             latest_comparison = progress["comparisons"][-1]
             lines.append(f"比較対象 {latest_comparison['required_segments']} / "
@@ -1364,6 +1368,8 @@ def continue_block_reason(run: int, hold: dict[str, Any]) -> str:
         return "パラメータ更新が保留されています。要確認項目を解決して Refit してください。"
     if "phc_round_missing:" in reason:
         return "前ラウンドの更新・幅評価が未完了です。未完了ラウンドから再実行してください。"
+    if "phc_input_changed:" in reason or "phc_input_integrity_unavailable:" in reason:
+        return "PHCの入力条件を確認できず、今回の更新・幅評価は未実施です。原因を解消して同じラウンドを再実行してください。実設定を変更した場合はPHC系列の再開始が必要です。"
     if "phc_no_update:" in reason or "phc_score_invalid:" in reason:
         return "PHC の更新または幅評価が未完了です。設定を確認して Refit してください。"
     if "stale_input:" in reason:
@@ -1504,7 +1510,7 @@ def exit_check_action_blocks(
         },
     ]
 
-    if any(marker in reason for marker in ("stale_input:", "phc_no_update:", "phc_score_invalid:", "write_blocked:", "phc_round_missing:")):
+    if continue_block_reason(int(run), {"reason": reason}):
         blocks[1]["elements"].pop(0)
     if step_s in ("hodo_hdprm", "hodo_t0"):
         mode = "t0" if step_s == "hodo_t0" else "hdprm"

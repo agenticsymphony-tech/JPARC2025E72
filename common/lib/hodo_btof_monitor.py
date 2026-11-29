@@ -307,11 +307,20 @@ def initial_integrity(run, *, particle_suffix="Pi", ftof=False, root_path=None):
 
 
 def _stable_unpack_content(content):
-    """Normalize only runmanager's generated schema directory."""
+    """Normalize generated schema locations while retaining all decode controls."""
     attribute = r"""(?P<attribute>\b(?:[A-Za-z_]\w*:)?noNamespaceSchemaLocation\s*=\s*)(?P<quote>["'])(?P<path>[^"']+)(?P=quote)"""
 
     def replace_schema_path(match):
-        schema = re.sub(r"(/runmanager/tmp/)tmp[^/]+/", r"\1<generated>/", match["path"])
+        schema = match["path"]
+        generated = re.fullmatch(
+            r"(?P<directory>.*/runmanager/tmp/tmp[^/]+/)"
+            r"(?P<tag>hodo_run(?P<run>\d{5}))_[A-Za-z0-9_-]{1,48}_[a-z0-9_]{8}"
+            r"(?P<suffix>_run(?P=run)_Hodo_(?:hdprm|t0|hdphc)_(?:Pi|K)\.xsd)",
+            schema,
+        )
+        if generated:
+            schema = generated["directory"] + generated["tag"] + generated["suffix"]
+        schema = re.sub(r"(/runmanager/tmp/)tmp[^/]+/", r"\1<generated>/", schema)
         return match["attribute"] + match["quote"] + schema + match["quote"]
 
     return re.sub(attribute, replace_schema_path, content)
