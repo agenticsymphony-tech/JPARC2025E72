@@ -8,6 +8,10 @@ Default is bsub (no --local). Pass local=True for work-server --local mode.
 """
 import hashlib
 import json
+import os
+import re
+import shlex
+import tempfile
 import time
 from pathlib import Path
 
@@ -24,7 +28,29 @@ def decode_cmd(runlist, *, local=False):
     """Shell command: cd analyzer root and run myrun with an absolute runlist."""
     path = Path(runlist).expanduser().resolve()
     local_arg = " --local" if local else ""
-    return f"cd {config.ANALYZER_DIR} && ./runmanager/myrun.py {path}{local_arg}"
+    nodes = os.environ.get("E72_LOCAL_NODES", "").strip()
+    if local and nodes:
+        selected = nodes.split(",")
+        if any(not re.fullmatch(r"cw0[1-8]", node) for node in selected):
+            runner.fail("E72_LOCAL_NODES must be comma-separated cw01..cw08 names")
+        local_arg += " --nodes " + shlex.quote(",".join(dict.fromkeys(selected)))
+    return f"cd {shlex.quote(str(config.ANALYZER_DIR))} && ./runmanager/myrun.py {shlex.quote(str(path))}{local_arg}"
+
+
+#_____________________________________________________________________________
+def attempt_runlist(runlist):
+    """Use a new myrun tag so an abandoned segment cannot overwrite a retry."""
+    label = os.environ.get("E72_DECODE_ATTEMPT_TAG", "").strip()
+    if not label:
+        return Path(runlist)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", label):
+        runner.fail("E72_DECODE_ATTEMPT_TAG must contain only letters, digits, _ or -")
+    folder = Path(config.WORK_DIR) / "decode_attempt_runlists"
+    folder.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=f"{Path(runlist).stem}_{label}_", suffix=".yml", dir=folder)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(Path(runlist).read_bytes())
+    return Path(name)
 
 
 #_____________________________________________________________________________
@@ -201,9 +227,14 @@ def run_decode(runlist, *, dry_run=False, local=False):
         runner.fail(f"runlist not found: {yml}")
     for attempt in range(3):
         before = calibration_inputs(yml)
+        effective = attempt_runlist(yml)
+        if effective != yml:
+            if hashlib.sha256(effective.read_bytes()).hexdigest() != before.get(str(yml)):
+                runner.fail("runlist changed while preparing the decode attempt; stop before launching")
+            runner.info(f"isolated decode attempt: {effective}")
         t0 = time.time()
-        rc, _ = runner.sh(cmd, ok=(runner.EXIT_OK, runner.EXIT_FAIL))
-        verify_decode(yml, t0, myrun_rc=rc)
+        rc, _ = runner.sh(decode_cmd(effective, local=local), ok=(runner.EXIT_OK, runner.EXIT_FAIL))
+        verify_decode(effective, t0, myrun_rc=rc)
         after = calibration_inputs(yml)
         changed = sorted(path for path in before.keys() | after.keys()
                          if before.get(path) != after.get(path))
