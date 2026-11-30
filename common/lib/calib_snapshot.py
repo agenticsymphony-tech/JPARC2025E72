@@ -116,8 +116,27 @@ def snapshot_run(run, *, folder=None, subject_builder=None, retries=3):
             if parent_path.is_file():
                 try:
                     raw_parent = json.loads(parent_path.read_text())
-                    for name in (raw_parent.get('lanes') or {}):
-                        lanes.setdefault(name, {'status': 'unknown', 'label': '未確認（lane記録なし）', 'approval': '検証不能'})
+                    lane_map = raw_parent.get('lanes') or {}
+                    for name in lane_map:
+                        mapped_status = lane_map.get(name) if isinstance(lane_map, dict) else None
+                        planned_d5 = (
+                            name == 'd5' and mapped_status in ('pending', 'queued')
+                            and raw_parent.get('mode') == 'lane_coordinator'
+                            and raw_parent.get('status') in ('running', 'held', 'stopped')
+                            and any(isinstance(row, dict) and row.get('name') in ('d5_pass', 'd5_align')
+                                    for row in (raw_parent.get('plan') or {}).get('steps') or [])
+                        )
+                        if planned_d5:
+                            lanes.setdefault(name, {
+                                'status': 'pending', 'raw_status': 'pending',
+                                'label': '前工程の承認待ち', 'step': 'd5_pass',
+                                'approval': '未承認', 'process_complete': False,
+                                'particle': calib_approval.particle_suffix(raw_parent)[0],
+                                'scope': ['d5_pass'], 'missing': [], 'unverified': [],
+                                'version': 'planned:d5', 'updated_at': raw_parent.get('updated_at'),
+                            })
+                        else:
+                            lanes.setdefault(name, {'status': 'unknown', 'label': '未確認（lane記録なし）', 'approval': '検証不能'})
                 except (ValueError, AttributeError):
                     pass
             from . import calib_reference
