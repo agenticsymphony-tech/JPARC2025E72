@@ -60,7 +60,9 @@ class PrerequisiteTests(unittest.TestCase):
 
     def test_changed_or_unverifiable_phc_input_cannot_be_skipped(self):
         for reason in ("phc_input_changed: parameters=UNPACK",
-                       "phc_input_integrity_unavailable: missing required input"):
+                       "phc_input_integrity_unavailable: missing required input",
+                       "phc_adoption_score_mismatch: BTOF replay differs",
+                       "phc_no_comparable_candidate: no safe BTOF candidate"):
             with self.subTest(reason=reason):
                 hold=self.held(reason)
                 with self.assertRaises(SystemExit):

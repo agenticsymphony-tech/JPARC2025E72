@@ -68,6 +68,11 @@ def after_qa_merge(run, mode, args, rc, session=None, root_path=None):
     range ask is pending, post Custom/Go after the PDF.
     """
     phc_ask = mode == "hdphc" and phc_range_gate.pending_phc_ask(run)
+    if session is not None and session.get("meta", {}).get("phc_adoption_verified") is False:
+        from common.lib import calib_anomaly
+        calib_anomaly.remember_check_reason(run, "phc_adoption_score_mismatch: combined decode not verified")
+        if rc != runner.EXIT_FAIL:
+            rc = runner.EXIT_CHECK
     if session is not None:
         session.setdefault("meta", {})["fit_rc"] = rc
     if getattr(args, "skip_qa", False) and mode != "hdphc":
@@ -227,6 +232,26 @@ def fit_and_update(run, suffix, args, mode, bin_suffix):
         if selected_quality is not None:
             meta["phc_quality_lines"] = phc_quality.summary_lines(selected_quality)
             meta["phc_quality_warnings"] = selected_quality.get("warnings", [])
+        validation_path = hodo_hdphc_rounds.rounds_dir(run) / "adoption_validation.json"
+        if validation_path.is_file():
+            import json
+            validation = json.loads(validation_path.read_text())
+            parameter = hodo_hdphc_rounds.hdphc_param_path(run, suffix)
+            if (validation.get("decision") == "independent"
+                    and validation.get("param_sha") == qa_session.file_sha256(parameter)):
+                from common.lib import phc_independent
+                meta["phc_adoption"] = "independent"
+                meta["phc_adopted_groups"] = validation["groups"]
+                meta["phc_adoption_lines"] = phc_independent.selection_lines(validation["groups"])
+                verified = (validation.get("matches") is True
+                            and validation.get("decoded_input_token") == qa_session.input_token(root))
+                meta["phc_adoption_verified"] = verified
+                meta["phc_quality_lines"] = (phc_quality.summary_lines(validation["final_comparison"])
+                                             if verified else ["組合せ後のROOT照合は未確認です。"])
+                meta["phc_quality_warnings"] = validation["final_comparison"].get("warnings", []) if verified else []
+                cover = hodo_qa_pdf.img_dir(run) / f"run{run:05d}_phc_adoption_{suffix}.pdf"
+                phc_independent.adoption_cover_pdf(validation, cover, verified=verified)
+                meta.setdefault("extra_qa_paths", []).append(str(cover))
     session = qa_session.begin(
         run,
         f"hodo_{mode}",

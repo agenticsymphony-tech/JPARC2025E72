@@ -314,6 +314,14 @@ def compare(journal):
     return results
 
 def summary_lines(comparison):
+    if comparison.get("groups"):
+        lines = []
+        for name, group in comparison["groups"].items():
+            label = "比較可能" if group["comparable"] else "要確認・この系統の自動更新対象外"
+            lines.append(f"{name}: {label}")
+            lines.extend(summary_lines(group))
+            lines.extend("  " + reason for reason in group["reasons"][:3])
+        return lines
     lines = []
     def number(value):
         return f"{value:+.3f}" if value is not None and math.isfinite(value) else "不明"
@@ -332,6 +340,11 @@ def summary_lines(comparison):
 
 def select_candidate(comparisons, context):
     """Prefer the initial correction when a refit offers no material peak gain."""
+    if comparisons and comparisons[0].get("primary_group"):
+        from . import phc_independent
+        name = comparisons[0]["primary_group"]
+        context = phc_independent.projected_context(
+            context, phc_independent.group_definitions(context)[name])
     eligible = [row for row in comparisons if row["comparable"]]
     if not eligible:
         return None

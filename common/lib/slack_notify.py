@@ -438,7 +438,11 @@ def post_hodo_qa(
         total = meta.get("hdphc_rounds")
         adopted = meta.get("adopted_round")
         denominator = f"/{total}" if total else ""
-        if adopted == 0:
+        if meta.get("phc_adoption") == "independent":
+            caption += "\n【系統ごとに採用・BTOF優先】"
+            caption += "\n" + "\n".join(meta.get("phc_adoption_lines", []))
+            caption += "\n組み合わせ後に再decodeしたQAです。fit曲線は再fit診断です。"
+        elif adopted == 0:
             caption += "\n【更新前の値を維持】中心ピークに明確な改善がないため、保存した更新前の補正へ戻しました。"
             caption += "再decode済みのQAです。fit曲線は再fit診断で、今回の適用値ではありません。"
         elif adopted is not None:
@@ -454,7 +458,10 @@ def post_hodo_qa(
     if mode == "hdphc" and meta.get("phc_quality_lines"):
         caption += "\n" + "\n".join(meta["phc_quality_lines"])
     if mode == "hdphc" and meta.get("phc_quality_warnings"):
-        caption += "\n小さな裾・軸外変化は許容範囲内です。中心ピークと総hit数を確認して採用しました。"
+        if meta.get("phc_adoption") == "independent":
+            caption += "\nBTOF側の小さな裾・軸外変化は許容範囲内です。T1は別判定です。"
+        else:
+            caption += "\n小さな裾・軸外変化は許容範囲内です。中心ピークと総hit数を確認して採用しました。"
     if mode == "hdphc" and meta.get("phc_shared"):
         from . import phc_shared
         caption += "\n" + "\n".join(

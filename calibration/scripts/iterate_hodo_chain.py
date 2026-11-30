@@ -379,6 +379,104 @@ def run_hdphc_one_round(a, round_i, *, clear_journal):
 
 
 #_____________________________________________________________________________
+def run_hdphc_independent_adopt_stage(a, journal):
+    """Hold the BTOF choice fixed while testing other blocks with its BH2 clock."""
+    import copy
+    from common.lib import phc_independent, qa_session
+    from common.lib.calib_state_io import write_json
+    suffix = "K" if a.kaon else "Pi"
+    target = phc_independent.selection_plan(journal)
+    primary = target["primary_group"]
+    plan = copy.deepcopy(target)
+    for name, group in plan["groups"].items():
+        if name != primary and group["round"] != 0:
+            group.update(round=0, status="retained_initial_reference")
+    context = journal[0]["scoring_context"]
+    hodo_path = group_input_path(a)
+    runlist = None
+
+    def decode(selected):
+        nonlocal runlist
+        phc_independent.restore(a.run, suffix, journal, selected)
+        runlist = stage_prepare_and_decode(
+            a.run, a.kaon, "hdphc", local=a.local, dry_run=False,
+            group=getattr(a, "group", None),
+        )
+        return hodo_btof_monitor.score_btof(
+            a.run, particle_suffix=suffix, ftof=a.ftof, root_path=hodo_path,
+            scoring_version=3, quality_policy=context["quality_policy"],
+            parameter_files=hodo_btof_monitor.parameters_from_runlist(runlist),
+        )
+
+    baseline = decode(plan)
+    actual = baseline
+    differences = phc_independent.validate_primary(journal, plan, actual)
+    secondary = {}
+    requested = [name for name, group in target["groups"].items()
+                 if name != primary and group["round"] != 0]
+    if requested and not differences:
+        plan = copy.deepcopy(target)
+        actual = decode(plan)
+        differences = phc_independent.validate_primary(journal, plan, actual)
+        if not differences:
+            rejected = []
+            for name in requested:
+                check = phc_independent.secondary_quality(
+                    baseline, actual, plan["groups"][name]["detectors"])
+                secondary[name] = check
+                if not check["accepted"]:
+                    rejected.append(name)
+                    plan["groups"][name].update(
+                        round=0, status="retained_initial_after_reference_check",
+                        reasons=check["comparison"]["reasons"] or [check["reason"]],
+                    )
+            if rejected:
+                # One bounded fallback. Never change/reject the primary because
+                # a secondary correction fails with the adopted BH2 clock.
+                actual = decode(plan)
+                differences = phc_independent.validate_primary(journal, plan, actual)
+                for name in requested:
+                    if name not in rejected:
+                        check = phc_independent.secondary_quality(
+                            baseline, actual, plan["groups"][name]["detectors"])
+                        secondary[name] = check
+                        if not check["accepted"]:
+                            differences.append(f"{name}: accepted secondary changed during fallback decode")
+    chosen = plan["groups"][primary]["round"]
+    final_score = dict(actual, round=chosen)
+    final_comparison = phc_independent.compare([journal[0], final_score])[-1]
+    record = {
+        "round": chosen, "groups": plan, "matches": not differences,
+        "differences": differences, "decision": "independent",
+        "param_sha": qa_session.file_sha256(hodo_hdphc_rounds.hdphc_param_path(a.run, suffix)),
+        "secondary_reference_checks": secondary, "final_comparison": final_comparison,
+        "runlist": str(runlist),
+        "decoded_input_token": qa_session.input_token(hodo_path) if hodo_path.is_file() else None,
+        "decoded": actual,
+    }
+    write_json(hodo_hdphc_rounds.rounds_dir(a.run) / "adoption_validation.json", record)
+    hodo_hdphc_rounds.write_summary(a.run, adopted_groups=plan)
+    for line in phc_independent.selection_lines(plan):
+        runner.info("PHC " + line)
+    run_hodo_ok(
+        a.run,
+        hodo_cmd(a.run, "hdphc", a.kaon, a.ftof, a.force, qa_only=True,
+                 adopted_round=chosen,
+                 hdphc_rounds=max(int(entry["round"]) for entry in journal) or None,
+                 input_root=hodo_path if getattr(a, "group", None) else None,
+                 group_name=a.group["name"] if getattr(a, "group", None) else None),
+        "hdphc[qa-only independent adoption]",
+    )
+    if differences:
+        from common.lib import calib_anomaly
+        reason = "phc_adoption_score_mismatch: " + "; ".join(differences)
+        calib_anomaly.remember_check_reason(a.run, reason)
+        runner.warn(reason)
+        sys.exit(runner.EXIT_CHECK)
+    runner.info("done: independent PHC adoption; BTOF replay and fixed raw inputs verified")
+
+
+#_____________________________________________________________________________
 def run_hdphc_adopt_stage(a):
     global ACTIVE_STAGE
     ACTIVE_STAGE = "hdphc_adopt"
@@ -389,6 +487,11 @@ def run_hdphc_adopt_stage(a):
     try:
         adopt = "auto" if hodo_hdphc_rounds.finish_requested(a.run, journal) else a.adopt
         chosen = hodo_hdphc_rounds.pick_round(journal, adopt)
+        if adopt == "auto" and (journal[0].get("scoring_context") or {}).get("version") == 3:
+            from common.lib import phc_independent
+            if (not journal[0]["scoring_context"].get("ftof")
+                    and len(phc_independent.group_definitions(journal[0]["scoring_context"])) > 1):
+                return run_hdphc_independent_adopt_stage(a, journal)
     except ValueError as exc:
         if journal and adopt == "auto" and not any(
                 row["comparable"] for row in hodo_hdphc_rounds.compare_candidates(journal)):

@@ -377,7 +377,7 @@ def score_differences(expected, actual):
 
 
 #_____________________________________________________________________________
-def write_summary(run: int, adopted: Optional[int] = None) -> Path:
+def write_summary(run: int, adopted: Optional[int] = None, *, adopted_groups=None) -> Path:
     rows = load_journal(run)
     lines = [
         f"hdphc rounds run{int(run):05d}",
@@ -390,7 +390,12 @@ def write_summary(run: int, adopted: Optional[int] = None) -> Path:
         lines.insert(2, f"flow allowance: max({settings['flow_count_floor']:g} fill, {100*settings['flow_fraction']:g}%); "
                         f"tail allowance: max(1 fill, {100*settings['tail_fraction']:g} percentage points)")
     for entry in rows:
-        mark = " *" if adopted is not None and int(entry["round"]) == int(adopted) else ""
+        if adopted_groups is not None:
+            labels = [name for name, group in adopted_groups["groups"].items()
+                      if group["round"] == int(entry["round"])]
+            mark = " * " + ", ".join(labels) if labels else ""
+        else:
+            mark = " *" if adopted is not None and int(entry["round"]) == int(adopted) else ""
         width = entry.get("width")
         wtxt = f"{float(width):.4f}" if width_ok(width) else "nan"
         lines.append(
@@ -423,7 +428,11 @@ def write_summary(run: int, adopted: Optional[int] = None) -> Path:
                          f"(reference {segment.get('reference_n_de_flow')})")
     comparison_path = rounds_dir(run) / "comparison.json"
     comparison_path.write_text(json.dumps(list(comparisons.values()), indent=2) + "\n", encoding="utf-8")
-    if adopted is not None:
+    if adopted_groups is not None:
+        from . import phc_independent
+        lines.append("adopted independently (BTOF first; each other system separately):")
+        lines.extend(phc_independent.selection_lines(adopted_groups))
+    elif adopted is not None:
         lines.append("adopted: initial correction retained" if adopted == 0 else f"adopted: round {int(adopted)}")
     path = summary_path(run)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")

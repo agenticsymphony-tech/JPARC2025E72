@@ -20,19 +20,19 @@ class PhcAdoptionValidationTests(unittest.TestCase):
         stale=self.root/'analyzer/runmanager/runlist/e72/hodo_run00001.yml'
         stale.parent.mkdir(parents=True)
         stale.write_text('old runlist from another stage\n')
-        args=SimpleNamespace(run=1,kaon=False,ftof=False,force=False,local=True,adopt='auto')
+        args=SimpleNamespace(group=None, run=1,kaon=False,ftof=False,force=False,local=True,adopt='auto')
         with patch.object(iterator.config,'ANALYZER_DIR',self.root/'analyzer'), \
              patch.object(iterator,'stage_prepare_and_decode',return_value=stale) as prepare, \
              patch.object(iterator.hodo_btof_monitor,'score_btof',return_value=score), \
              patch.object(iterator,'run_hodo_ok') as qa:
             try:iterator.run_hdphc_adopt_stage(args)
             finally:
-                prepare.assert_called_once_with(1,False,'hdphc',local=True,dry_run=False)
+                prepare.assert_called_once_with(1,False,'hdphc',local=True,dry_run=False,group=None)
                 qa.assert_called_once()
 
     def test_no_eligible_candidate_sends_qa_and_stops_check_without_restoring(self):
         live=self.completed_series()
-        args=SimpleNamespace(run=1,kaon=False,ftof=False,force=False,local=True,adopt='auto')
+        args=SimpleNamespace(group=None, run=1,kaon=False,ftof=False,force=False,local=True,adopt='auto')
         with patch.object(rounds,'compare_candidates',return_value=[{'round':1,'comparable':False}]), \
              patch.object(rounds,'write_summary'), \
              patch.object(rounds,'restore_round') as restore, \

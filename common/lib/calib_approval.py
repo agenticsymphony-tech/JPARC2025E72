@@ -1138,7 +1138,8 @@ def gate_context(run: int, step: str, index: int, *, lane="") -> str:
                 if allowed:
                     lines.append(f"許容内の微小な軸外移動: {allowed}ヒストグラム（総hit数は不変）")
             if latest_comparison.get("warnings"):
-                lines.append("小さな裾・軸外変化あり（中心ピークを主判定、詳細はsummary）")
+                label = "BTOF側: " if latest_comparison.get("primary_group") == "BTOF" else ""
+                lines.append(label + "小さな裾・軸外変化あり（中心ピークを主判定、詳細はsummary）")
             if not latest_comparison["comparable"]:
                 lines.append("*候補比較: 要確認（自動採用の対象外）*")
                 lines.extend("• " + reason for reason in latest_comparison["reasons"][:3])
@@ -1370,6 +1371,8 @@ def continue_block_reason(run: int, hold: dict[str, Any]) -> str:
         return "前ラウンドの更新・幅評価が未完了です。未完了ラウンドから再実行してください。"
     if "phc_input_changed:" in reason or "phc_input_integrity_unavailable:" in reason:
         return "PHCの入力条件を確認できず、今回の更新・幅評価は未実施です。原因を解消して同じラウンドを再実行してください。実設定を変更した場合はPHC系列の再開始が必要です。"
+    if "phc_adoption_score_mismatch:" in reason or "phc_no_comparable_candidate:" in reason:
+        return "採用後のBTOFの再現、または採用できる候補を確認できません。原因を解消して採用段階を再実行してください。"
     if "phc_no_update:" in reason or "phc_score_invalid:" in reason:
         return "PHC の更新または幅評価が未完了です。設定を確認して Refit してください。"
     if "stale_input:" in reason:

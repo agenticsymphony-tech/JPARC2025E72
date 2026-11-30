@@ -79,7 +79,7 @@ class AdaptivePhcTests(unittest.TestCase):
             seen_inputs.append(parameter.read_text())
             parameter.write_text(f"round{len(seen_inputs)}")
 
-        args = SimpleNamespace(run=1, kaon=False, ftof=False, force=False,
+        args = SimpleNamespace(group=None, run=1, kaon=False, ftof=False, force=False,
                                local=False, hdphc_iter=10, hdphc_patience=3)
         scores = [comparable_score(width, n_entries=1000) for width in widths]
         with mock.patch.object(iterator, "stage_prepare_and_decode", return_value=self.root / "runlist.yml"), \
@@ -99,7 +99,7 @@ class AdaptivePhcTests(unittest.TestCase):
         self.assertEqual(parameter.read_text(), "round2")
 
     def test_later_round_requires_completed_predecessor_before_decode(self):
-        args = SimpleNamespace(run=1, kaon=False, hdphc_iter=10, hdphc_patience=3)
+        args = SimpleNamespace(group=None, run=1, kaon=False, hdphc_iter=10, hdphc_patience=3)
         with mock.patch.object(iterator, "stage_prepare_and_decode") as decode:
             with self.assertRaises(SystemExit) as stopped:
                 iterator.run_hdphc_one_round(args, 2, clear_journal=False)
@@ -118,13 +118,13 @@ class AdaptivePhcTests(unittest.TestCase):
         parameter = self.completed_series()
         record = rounds.request_finish(1, hold_id="gate", user_id="U1")
         self.assertEqual(record["best_round"], 2)
-        args = SimpleNamespace(run=1, kaon=False, hdphc_iter=10)
+        args = SimpleNamespace(group=None, run=1, kaon=False, hdphc_iter=10)
         with mock.patch.object(iterator, "stage_prepare_and_decode") as decode:
             self.assertEqual(iterator.run_hdphc_one_round(args, 4, clear_journal=False), runner.EXIT_SKIP)
             self.assertEqual(iterator.run_hdphc_one_round(args, 5, clear_journal=False), runner.EXIT_SKIP)
         decode.assert_not_called()
         self.assertEqual(parameter.read_text(), "round3")
-        adopt_args = SimpleNamespace(run=1, kaon=False, ftof=False, force=False, local=True, adopt="1")
+        adopt_args = SimpleNamespace(group=None, run=1, kaon=False, ftof=False, force=False, local=True, adopt="1")
         with mock.patch.object(iterator.config, "ANALYZER_DIR", self.root / "analyzer"), \
                 mock.patch.object(iterator, "stage_prepare_and_decode", return_value=self.root / "runlist.yml"), \
                 mock.patch.object(iterator.decode_run, "run_decode"), \
@@ -192,8 +192,8 @@ class AdaptivePhcTests(unittest.TestCase):
         self.assertEqual(cd.overall_rc(accepted), runner.EXIT_OK)
         self.assertEqual(cd.overall_rc([{"index": 0, "rc": 4, "opts": {}}]), runner.EXIT_SKIP)
 
-    def test_no_usable_fit_is_review_not_an_adaptive_skip(self):
-        args = SimpleNamespace(kaon=False, ftof=False, force=False, debug=False,
+    def test_no_usable_fit_preserves_the_no_update_code_for_iterator(self):
+        args = SimpleNamespace(group=None, kaon=False, ftof=False, force=False, debug=False,
                                qa_only=False, skip_qa=True)
         from common.lib import fit_overrides
         with mock.patch.dict(os.environ, {"E72_CALIB_LANE": ""}), \
@@ -204,7 +204,7 @@ class AdaptivePhcTests(unittest.TestCase):
                 mock.patch.object(fit_overrides, "write_flat_mip_left", return_value=self.root / "override"), \
                 mock.patch.object(runner, "update_param", return_value=runner.EXIT_SKIP), \
                 mock.patch.object(run_hodo, "after_qa_merge", side_effect=lambda run, mode, args, rc, **kwargs: rc):
-            self.assertEqual(run_hodo.fit_and_update(1, "Pi", args, "hdphc", "PHC"), runner.EXIT_CHECK)
+            self.assertEqual(run_hodo.fit_and_update(1, "Pi", args, "hdphc", "PHC"), runner.EXIT_SKIP)
 
     def test_completed_external_lane_finalizes_without_restarting_any_work(self):
         cfg = {"run": 1, "steps": ["hodo_hdprm", "dc_t0"], "kaon": False,

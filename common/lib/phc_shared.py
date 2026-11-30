@@ -317,6 +317,13 @@ def render_pdf(report, source_root, output, execution_id=""):
                  "Shared = raw histogram fit with common shape and channel offsets.",
                  "Prediction only = no target counts; not an individually measured calibration.",
                  "Unresolved = no update; previous parameter retained.", ""]
+        if report.get("independent_groups"):
+            from . import phc_independent
+            lines.append("Independent adoption (BTOF first):")
+            for name, group in report["independent_groups"]["groups"].items():
+                lines.append(f"  {name}: " + ("initial correction" if group["round"] == 0
+                                            else f"round {group['round']}"))
+            lines.append("")
         for detector in report["detectors"]:
             counts = detector["counts"]
             lines.append(f"{detector['detector']}: individual {counts['individual']}, shared {counts['shared']}, "

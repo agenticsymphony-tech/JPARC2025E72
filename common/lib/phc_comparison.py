@@ -21,7 +21,10 @@ def compare_candidates(journal):
     """Return fixed-population scores and the evidence for each candidate."""
     if not journal:
         return []
-    if (journal[0].get("scoring_context") or {}).get("version") in (2, 3):
+    if (journal[0].get("scoring_context") or {}).get("version") == 3:
+        from . import phc_independent
+        return phc_independent.compare(journal)
+    if (journal[0].get("scoring_context") or {}).get("version") == 2:
         from . import phc_quality
         return phc_quality.compare(journal)
     reference = journal[0]
