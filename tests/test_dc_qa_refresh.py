@@ -243,6 +243,17 @@ class DcQaRefreshTests(unittest.TestCase):
         rewind.assert_not_called()
         resume.assert_not_called()
 
+    def test_final_approval_target_uses_particle_from_saved_plan(self):
+        self.prepare()
+        st = copy.deepcopy(self.original)
+        st["status"] = "awaiting_final_approval"
+        st["opts"]["qa_only"] = True
+        blocks = calib_approval.awaiting_action_blocks(1, self.pin, st)
+        text = json.dumps(blocks, ensure_ascii=False)
+        self.assertIn("DCGeomParam_runXXXXX_K", text)
+        self.assertIn("定数更新なし", text)
+        self.assertNotIn("DCGeomParam_runXXXXX_Pi", text)
+
     def test_slack_description_says_current_constants_are_not_written(self):
         title = calib_approval.stage_title("dc_reso", {"qa_only": True})
         target = calib_approval.parameter_target_summary(

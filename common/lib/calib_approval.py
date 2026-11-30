@@ -998,7 +998,10 @@ def awaiting_action_blocks(
         awaiting_lane_stage(int(run), st)[0], "",
     )
     step_for_target = str((st or {}).get("step") or "")
-    detail += "\n" + parameter_target_summary(lane_key, step_for_target, (st or {}).get("opts"))
+    target_opts = dict((st or {}).get("opts") or {})
+    if st:
+        target_opts["kaon"] = particle_suffix(st)[1] == "K"
+    detail += "\n" + parameter_target_summary(lane_key, step_for_target, target_opts)
     repeat_d5 = can_repeat_d5_final(st)
     approve_label = f"{scope} 承認して完了" if repeat_d5 else f"{scope} 承認"
     revoke_label = f"{scope} 承認取消"
