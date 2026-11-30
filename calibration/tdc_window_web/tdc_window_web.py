@@ -48,7 +48,10 @@ TAB_ORDER = ["BHT", "T0", "BH2", "BAC", "HTOF", "KVC", "T1", "CVC", "SAC3", "SFV
 # -- histograms -----------------------------------------------------------------
 def hodo_root(run):
     default = config.DATA_DIR / f"run{run:05d}_Hodo.root"
-    return hodo_group.resolve_representative_input(run, default)[0]
+    merged, group = hodo_group.resolve_representative_input(run, default)
+    # Initial window selection only needs the representative's completed decode.
+    # Keep this preview explicit; shared fits still require the full merged input.
+    return default if group is not None and not merged.is_file() and default.is_file() else merged
 
 
 def available_runs():
@@ -242,7 +245,9 @@ class App:
             target = ensure_target(run, self.real)
         return {"run": run, "decode": str(root.resolve()), "target": str(target),
                 "shown": str(target), "dets": self.cache[run][1], "current": current_windows(target),
-                "group": group["name"] if group else None, "write_runs": runs}
+                "group": group["name"] if group else None, "write_runs": runs,
+                "input_scope": ("representative" if root.resolve() == (config.DATA_DIR/f"run{run:05d}_Hodo.root").resolve()
+                                else "group") if group else "single"}
 
     def write(self, req):
         with self.lock:

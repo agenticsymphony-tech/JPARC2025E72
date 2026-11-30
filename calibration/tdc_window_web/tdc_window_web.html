@@ -60,13 +60,14 @@ async function load(run) {
   document.getElementById("runmsg").textContent = "";
   D = d; runInput.value = D.run;
   const decode = D.decode.split("/").pop();
-  const notZero = !D.group && !/_Hodo_0\.root$/.test(decode);
+  const notZero = D.input_scope !== "group" && !/_Hodo_0\.root$/.test(decode);
   const head = document.getElementById("head");
   head.innerHTML = "";
   head.append(`decode: ${D.decode}`);
   if (notZero) { const w = document.createElement("span"); w.className = "warn"; w.textContent = "  （_0 の decode ではない）"; head.append(w); }
   head.append(`\n書き込み先: ${D.target}` + (D.shown !== D.target ? `\n（まだ無いので、表示している今の値は ${D.shown}）` : ""));
   if (D.group) head.append(`\n共有設定: ${D.group} → run ${D.write_runs.join(", ")} のTDC窓をまとめて保存`);
+  if (D.input_scope === "representative") head.append("\n入力は代表run単独の窓確認用データです。共有窓は上記の全runへ保存します。");
   const tabs = document.getElementById("tabs");
   tabs.innerHTML = "";
   for (const d of Object.keys(D.dets)) {

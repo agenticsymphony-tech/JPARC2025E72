@@ -113,8 +113,23 @@ class SharedTdcWindowTests(unittest.TestCase):
 
     def test_representative_uses_merged_root(self):
         merged = self.root/"merged.root"
+        merged.write_bytes(b"merged")
         with patch.object(web.hodo_group, "resolve_representative_input", return_value=(merged, self.group)):
             self.assertEqual(merged, web.hodo_root(2208))
+
+    def test_initial_window_preview_uses_completed_representative_until_merge_is_ready(self):
+        data_dir = self.root/"data"
+        data_dir.mkdir()
+        representative = data_dir/"run02208_Hodo.root"
+        representative.write_bytes(b"initial-root")
+        merged = self.root/"not-yet-merged.root"
+        with patch.object(config, "DATA_DIR", data_dir), \
+             patch.object(web.hodo_group, "resolve_representative_input", return_value=(merged, self.group)), \
+             patch.object(web, "load_run", return_value={}):
+            self.assertEqual(representative, web.hodo_root(2208))
+            data = web.App(2208, False).data(2208)
+        self.assertEqual("representative", data["input_scope"])
+        self.assertEqual(self.runs, data["write_runs"])
 
     def test_data_exposes_write_scope_and_refreshes_changed_root(self):
         merged = self.root/"merged.root"
