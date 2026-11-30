@@ -120,6 +120,9 @@ def snapshot_run(run, *, folder=None, subject_builder=None, retries=3):
                         lanes.setdefault(name, {'status': 'unknown', 'label': '未確認（lane記録なし）', 'approval': '検証不能'})
                 except (ValueError, AttributeError):
                     pass
+            from . import calib_reference
+            for lane, entry in calib_reference.snapshot_lanes(run, folder).items():
+                lanes.setdefault(lane, entry)
             previous_approval = None
             journal = folder/'approval_journal.jsonl'
             if journal.is_file():

@@ -432,7 +432,8 @@ def build_ledger(sources, previous=None, *, runs=None, snapshotter=calib_snapsho
                 if (lane != 'parent' and not (lane == 'hodo' and hodo_groups.get(run))
                         and completed and completed_at and not state.get('error')):
                     completion_records[lane] = {'at': completed_at,
-                                                'status': ('承認記録' if state.get('status') == 'approved' else
+                                                'status': ('参照値使用' if state.get('raw_status') == 'reference' else
+                                                           '承認記録' if state.get('status') == 'approved' else
                                                            '処理完了・最終確認待ち' if state.get('status') == 'awaiting_final_approval'
                                                            else '処理完了'),
                                                 'particle': state.get('particle'),
