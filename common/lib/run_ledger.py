@@ -9,6 +9,8 @@ import json
 import os
 import tempfile
 import re
+import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -110,13 +112,33 @@ def fetch_csv(source):
         raise ValueError('Invalid source gid')
     url = f'https://docs.google.com/spreadsheets/d/{identifier}/export?format=csv&gid={gid}'
     request = urllib.request.Request(url, headers={'User-Agent': 'E72-run-ledger/1'})
-    with urllib.request.urlopen(request, timeout=25) as response:
-        body = response.read(20*1024*1024+1)
-        if len(body) > 20*1024*1024:
-            raise ValueError('CSV exceeds size limit')
-        if 'text/csv' not in response.headers.get('Content-Type', '').lower():
-            raise ValueError('Source did not return text/csv')
-        return body
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request, timeout=25) as response:
+                body = response.read(20*1024*1024+1)
+                if len(body) > 20*1024*1024:
+                    raise ValueError('CSV exceeds size limit')
+                if 'text/csv' not in response.headers.get('Content-Type', '').lower():
+                    raise ValueError('Source did not return text/csv')
+                return body
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+            if isinstance(error, urllib.error.HTTPError):
+                if error.code not in (408, 429, 500, 502, 503, 504):
+                    raise
+            if attempt == 2:
+                raise
+            delay = float(attempt + 1)
+            if isinstance(error, urllib.error.HTTPError):
+                retry_after = error.headers.get('Retry-After') if error.headers else None
+                if retry_after is not None:
+                    try:
+                        hinted = float(retry_after)
+                    except (TypeError, ValueError):
+                        raise error
+                    if not 0 <= hinted <= 5:
+                        raise
+                    delay = max(delay, hinted)
+            time.sleep(delay)
 
 
 #_____________________________________________________________________________
