@@ -1943,8 +1943,9 @@ def _do_revoke_locked(cfg, reason, expected_subject_sha=None):
 #_____________________________________________________________________________
 def do_rewind(
     cfg, lane, target_step, *, target_index=None, confirmed_dead_pid=None,
+    reopen_completed=False, expected_subject_sha=None,
 ):
-    """Archive and rewind one stopped lane to a named step."""
+    """Archive and rewind a stopped lane, or explicitly reopen pinned final QA."""
     run = int(cfg["run"])
     lane = str(lane or "").strip()
     target_step = str(target_step or "").strip()
@@ -1957,6 +1958,19 @@ def do_rewind(
     state = read_state(run, lane=lane)
     if state is None:
         runner.fail(f"run{run:05d}: lane [{lane}] has no state to rewind")
+    def completed_reopen_matches(candidate):
+        if not reopen_completed:
+            return False
+        if not candidate or not calib_approval.is_process_complete(candidate):
+            runner.fail("reopen-completed requires a completed lane")
+        if not expected_subject_sha:
+            runner.fail("reopen-completed requires --subject-sha from the current final QA")
+        subject = calib_approval.build_subject(run, candidate)
+        if calib_approval.subject_sha(subject) != str(expected_subject_sha):
+            runner.fail("final QA subject changed; inspect the current lane before reopening")
+        return True
+
+    reopening = completed_reopen_matches(state)
     lane_was_stopped = state.get("status") == "stopped"
     dead_pid = None
     if state.get("status") == "running" and state.get("stop_requested") is True:
@@ -1973,10 +1987,11 @@ def do_rewind(
             runner.fail(f"cannot verify worker PID {confirmed_dead_pid}: permission denied")
         else:
             runner.fail(f"worker PID {confirmed_dead_pid} is still alive")
-    elif not lane_was_stopped:
+    elif not lane_was_stopped and not reopening:
         runner.fail(
             f"run{run:05d}: lane [{lane}] status={state.get('status')!r}; "
-            "rewind requires a stopped lane or a confirmed exited worker"
+            "rewind requires a stopped lane, a confirmed exited worker, "
+            "or --reopen-completed with the current --subject-sha"
         )
     require_resume_plan(lane_cfg, state)
 
@@ -2032,7 +2047,8 @@ def do_rewind(
             and state.get("stop_requested") is True
             and dead_pid is not None
         )
-        if not state_stopped and not state_dead_worker:
+        state_reopening = reopening and completed_reopen_matches(state)
+        if not state_stopped and not state_dead_worker and not state_reopening:
             runner.fail(f"run{run:05d}: lane [{lane}] changed while preparing rewind")
         if state_dead_worker:
             try:
@@ -2078,6 +2094,10 @@ def do_rewind(
             "to_step": target_step, "to_index": target_index,
             "archive": str(archive), "at": state["updated_at"],
         }
+        if state_reopening:
+            state["last_rewind"].update(
+                reopened_completed=True, previous_subject_sha=str(expected_subject_sha),
+            )
         write_state(run, state, lane=lane)
 
     if approval_sha:

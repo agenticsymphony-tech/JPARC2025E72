@@ -66,6 +66,10 @@ def parse_args():
     p.add_argument("--step", help="rewind: target step name in the lane plan")
     p.add_argument("--index", type=int,
                    help="rewind: occurrence index when the step is repeated")
+    p.add_argument("--reopen-completed", action="store_true",
+                   help="rewind: reopen completed QA, archive it and revoke its approval")
+    p.add_argument("--subject-sha",
+                   help="rewind --reopen-completed: pin the current final-QA subject")
     p.add_argument("--dead-pid", type=int,
                    help="rewind: PID verified exited after a targeted stop")
     p.add_argument("--local", action="store_true",
@@ -102,6 +106,8 @@ def main():
         cd.do_rewind(
             cfg, a.lane, a.step, target_index=a.index,
             confirmed_dead_pid=a.dead_pid,
+            reopen_completed=a.reopen_completed,
+            expected_subject_sha=a.subject_sha,
         )
 
     if a.command == "hold":
