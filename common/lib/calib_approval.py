@@ -1081,6 +1081,8 @@ def stage_title(step: str, opts=None) -> str:
               "dc_ch_resi": "DC residual補正", "dc_resi": "DC residual補正",
               "dc_reso": "DC 分解能補正", "d5_pass": "D5 位置合わせ"}
     title = labels.get(step, step)
+    if step == "dc_reso" and opts.get("qa_only"):
+        title = "DC 最終QAの再確認（定数更新なし）"
     if opts.get("hdphc_round"):
         title += f" 第{opts['hdphc_round']}ラウンド"
     if step == "d5_pass" and opts.get("pass"):
@@ -1206,6 +1208,9 @@ def parameter_target_summary(lane: str, step: str, opts=None) -> str:
     """Name the calibration parameter family affected by this stage."""
     lane = str(lane or "").lower()
     suffix = "K" if (opts or {}).get("kaon") else "Pi"
+    if lane in ("bcin", "bcout") and step == "dc_reso" and (opts or {}).get("qa_only"):
+        chamber = "BLC1" if lane == "bcin" else "BLC2"
+        return f"確認対象: DCGEO/DCGeomParam_runXXXXX_{suffix}（{chamber}、定数更新なし）"
     if lane == "hodo":
         target = {
             "hodo_hdprm": f"HDPRM/HodoParam_runXXXXX_{suffix}",

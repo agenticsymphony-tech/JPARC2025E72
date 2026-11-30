@@ -29,13 +29,15 @@ OK_DRIVER = (runner.EXIT_OK, runner.EXIT_FAIL, runner.EXIT_NOT_CONVERGED,
 
 
 #_____________________________________________________________________________
-def oneshot_cmd(run, mode, bcin, kaon, force):
+def oneshot_cmd(run, mode, bcin, kaon, force, *, qa_only=False):
     parts = ["python3", str(RUN_DCPRM), str(run), mode,
              "--bcin" if bcin else "--bcout"]
     if kaon:
         parts.append("--kaon")
     if force:
         parts.append("--force")
+    if qa_only:
+        parts.append("--qa-only")
     return " ".join(parts)
 
 
@@ -77,6 +79,8 @@ def parse_args():
     p.add_argument("--skip-drift", action="store_true", help="omit drift stage")
     p.add_argument("--skip-resi", action="store_true", help="omit residual iterate loop")
     p.add_argument("--skip-reso", action="store_true", help="omit resolution iterate loop")
+    p.add_argument("--qa-only", action="store_true",
+                   help="--only reso: decode and regenerate QA without parameter updates")
     p.add_argument("--local", action="store_true",
                    help="myrun --local (default: bsub)")
     p.add_argument(
@@ -88,15 +92,17 @@ def parse_args():
     if a.max_iter < 1:
         runner.fail("--max-iter must be >= 1")
     a.bcin = bool(a.bcin)
+    if a.qa_only and a.only != "reso":
+        runner.fail("--qa-only requires --only reso")
     return a
 
 
 #_____________________________________________________________________________
-def run_oneshot(run, mode, bcin, kaon, force, dry_run):
-    """Run t0 or drift only (decode already done by prepare_stage)."""
+def run_oneshot(run, mode, bcin, kaon, force, dry_run, *, qa_only=False):
+    """Run one stage after decoding, including parameter-preserving resolution QA."""
     from common.lib import calib_progress
 
-    cmd = oneshot_cmd(run, mode, bcin, kaon, force)
+    cmd = oneshot_cmd(run, mode, bcin, kaon, force, qa_only=qa_only)
     runner.step(f"iterate_dc_chamber {mode}")
     if dry_run:
         print(f"[dry-run] {cmd}")
@@ -163,6 +169,10 @@ def main():
             runlist = prepare_stage(
                 a.run, a.bcin, a.kaon, "resi", local=a.local, dry_run=a.dry_run,
             )
+            if getattr(a, "qa_only", False):
+                return run_oneshot(
+                    a.run, "reso", a.bcin, a.kaon, a.force, a.dry_run, qa_only=True,
+                )
             return dc_fit.run_fit_loop(
                 a.run, "reso", a.bcin, a.kaon, a.force, a.max_iter, runlist, a.dry_run,
                 separate=a.separate, do_preflight=False, label="iterate_dc_chamber/reso",

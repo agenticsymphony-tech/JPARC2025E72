@@ -88,13 +88,13 @@ STEP_OPTS = {
     "dc_t0": frozenset({"bcin", "allow_skip", "separate"}),
     "dc_drift": frozenset({"bcin", "allow_skip", "separate"}),
     "dc_ch_resi": frozenset({"bcin", "allow_skip", "separate"}),
-    "dc_reso": frozenset({"bcin", "allow_skip", "separate"}),
+    "dc_reso": frozenset({"bcin", "allow_skip", "separate", "qa_only"}),
     "d5_align": frozenset({"allow_skip"}),
     "d5_pass": frozenset({"allow_skip", "pass"}),
 }
 BOOL_STEP_OPTS = frozenset({
     "bcin", "skip_t0", "skip_hdphc", "skip_drift", "skip_resi", "skip_reso",
-    "ftof", "allow_skip", "separate",
+    "ftof", "allow_skip", "separate", "qa_only",
 })
 MAX_ITER_MIN = 1
 MAX_ITER_MAX = 100
@@ -549,6 +549,8 @@ def step_cmd(name, opts, cfg, dry_run):
         parts += ["--max-iter", str(cfg["max_iter"])]
         if opts.get("separate"):
             parts.append("--separate")
+        if name == "dc_reso" and opts.get("qa_only"):
+            parts.append("--qa-only")
         if name in DC_ONLY:
             parts += ["--only", DC_ONLY[name]]
         else:
@@ -1943,7 +1945,7 @@ def _do_revoke_locked(cfg, reason, expected_subject_sha=None):
 #_____________________________________________________________________________
 def do_rewind(
     cfg, lane, target_step, *, target_index=None, confirmed_dead_pid=None,
-    reopen_completed=False, expected_subject_sha=None,
+    reopen_completed=False, expected_subject_sha=None, qa_only=False,
 ):
     """Archive and rewind a stopped lane, or explicitly reopen pinned final QA."""
     run = int(cfg["run"])
@@ -2037,6 +2039,10 @@ def do_rewind(
                     f"{other_state.get('status') or 'active'}; stop/resolve it first"
                 )
 
+    if qa_only and (lane not in ("bcin", "bcout") or target_step != "dc_reso"
+                    or target_index != len(plan_steps) - 1):
+        runner.fail("QA-only rewind requires the final dc_reso step of BcIn/BcOut")
+
     path = state_path(run, lane=lane)
     with locked_path(path):
         # Re-read under the state lock so a concurrent resume cannot be overwritten.
@@ -2059,9 +2065,29 @@ def do_rewind(
                 runner.fail(f"cannot re-verify worker PID {dead_pid}: permission denied")
             else:
                 runner.fail(f"worker PID {dead_pid} became active while preparing rewind")
+        session_path = None
+        original_session = None
+        updated_session = None
+        if qa_only:
+            import copy
+            require_resume_plan(cfg_for_lane_resume(cfg, lane), state)
+            session_path = lane_session_path(run, lane)
+            if not session_path.is_file():
+                runner.fail("QA refresh requires the saved lane session")
+            original_session = calib_yaml_io.read_yaml_retry(session_path, require_mapping=True)
+            updated_session = copy.deepcopy(original_session)
+            name, saved_opts = normalize_step(updated_session["steps"][target_index], target_index)
+            if name != "dc_reso":
+                runner.fail("saved lane session has a different final step")
+            updated_session["steps"][target_index] = {
+                "dc_reso": {**saved_opts, "qa_only": True},
+            }
+
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         archive = path.parent / "rewind_history" / f"{stamp}_{secrets.token_hex(4)}.json"
         write_json(archive, state)
+        if qa_only:
+            shutil.copy2(session_path, archive.with_suffix(".session.yml"))
 
         approval = state.get("approval")
         approval_sha = (approval.get("subject_sha")
@@ -2098,7 +2124,25 @@ def do_rewind(
             state["last_rewind"].update(
                 reopened_completed=True, previous_subject_sha=str(expected_subject_sha),
             )
-        write_state(run, state, lane=lane)
+        if qa_only:
+            state["opts"]["qa_only"] = True
+            state["last_rewind"]["qa_only"] = True
+            state["plan"] = dict(state["plan"], steps=[
+                dict(row, opts=dict(row.get("opts") or {}, qa_only=True))
+                if index == target_index else row
+                for index, row in enumerate(state["plan"]["steps"])
+            ])
+            try:
+                calib_yaml_io.write_yaml_atomic(session_path, updated_session)
+                _, check_cfg = load_config(session_path)
+                require_resume_plan(check_cfg, state)
+                write_state(run, state, lane=lane)
+            except BaseException:
+                calib_yaml_io.write_yaml_atomic(session_path, original_session)
+                write_state(run, read_state_file(archive), lane=lane)
+                raise
+        else:
+            write_state(run, state, lane=lane)
 
     if approval_sha:
         calib_approval.append_approval_journal(run, {

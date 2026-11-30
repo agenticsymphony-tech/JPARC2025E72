@@ -9,6 +9,7 @@ Usage:
   ./ops.py stop    <run> [--lane LANE]
   ./ops.py resume  <run> [--lane LANE] [--local] [--dry]
   ./ops.py rewind  <run> --lane LANE --step STEP
+  ./ops.py refresh-qa <run> --lane bcin|bcout [--local] [--dry]
   ./ops.py hold    <run> [reason…]
   ./ops.py decide  <run> refit|continue|resi-again [--note TEXT]
   ./ops.py approve <run> [--note TEXT]
@@ -52,7 +53,7 @@ def parse_args():
     p.add_argument(
         "command",
         choices=(
-            "status", "stop", "resume", "rewind", "hold",
+            "status", "stop", "resume", "rewind", "refresh-qa", "hold",
             "decide", "approve", "revoke",
         ),
     )
@@ -70,6 +71,8 @@ def parse_args():
                    help="rewind: reopen completed QA, archive it and revoke its approval")
     p.add_argument("--subject-sha",
                    help="rewind --reopen-completed: pin the current final-QA subject")
+    p.add_argument("--qa-only", action="store_true",
+                   help="rewind: repeat final DC QA without updating parameters")
     p.add_argument("--dead-pid", type=int,
                    help="rewind: PID verified exited after a targeted stop")
     p.add_argument("--local", action="store_true",
@@ -108,7 +111,37 @@ def main():
             confirmed_dead_pid=a.dead_pid,
             reopen_completed=a.reopen_completed,
             expected_subject_sha=a.subject_sha,
+            qa_only=a.qa_only,
         )
+
+    if a.command == "refresh-qa":
+        if a.lane not in ("bcin", "bcout"):
+            runner.fail("refresh-qa requires --lane bcin|bcout")
+        _, cfg = resolve_cfg(a.run, local=True if a.local and not a.dry_run else None)
+        if cfg.get("auto"):
+            runner.fail("refresh-qa requires auto:false so the new QA waits for manual approval")
+        state = cd.read_state(a.run, lane=a.lane)
+        if not state or not cd.calib_approval.is_process_complete(state):
+            runner.fail("refresh-qa requires a completed lane; resume the existing unfinished work instead")
+        steps = (state.get("plan") or {}).get("steps") or []
+        if not steps or steps[-1].get("name") != "dc_reso":
+            runner.fail("refresh-qa requires final dc_reso in the saved plan")
+        current = cd.calib_approval.subject_sha(cd.calib_approval.build_subject(a.run, state))
+        if a.subject_sha and a.subject_sha != current:
+            runner.fail("final QA subject changed; inspect the current lane")
+        if a.dry_run:
+            print(f"[dry-run] reopen [{a.lane}] final dc_reso as QA-only; parameters retained; manual final approval")
+            return
+        try:
+            cd.do_rewind(
+                cfg, a.lane, "dc_reso", target_index=len(steps)-1,
+                reopen_completed=True, expected_subject_sha=current, qa_only=True,
+            )
+        except SystemExit as error:
+            if error.code != runner.EXIT_OK:
+                raise
+        cd.do_resume(cfg, False, lane=a.lane)
+        return
 
     if a.command == "hold":
         reason = a.reason
