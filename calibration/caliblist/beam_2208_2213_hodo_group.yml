@@ -1,0 +1,33 @@
+# Hodo: all six runs share a fit, including the short run2209.
+# DC/D5: run2209 is not fitted; use the final approved run2208 parameters.
+# Reference preparation must wait for verified run2208 approval, never a template fallback.
+HODO_GROUP:
+  runs: [2208, 2209, 2210, 2211, 2212, 2213]
+  representative_run: 2208
+  calib_particle: kaon
+  hdphc_iter: 10
+
+DEFAULT:
+  calib_particle: kaon
+  beam_particle: kaon
+  momentum: 0.735
+  charge: -1
+  hodo: true
+  bcout: false
+  bcin: false
+  d5: true
+  local: true
+  force: false
+  auto: false
+  dry_run: false
+  max_iter: 10
+  hdphc_iter: 10
+
+RUN:
+  2208: {}
+  2209:
+    d5: false
+  2210: {}
+  2211: {}
+  2212: {}
+  2213: {}
