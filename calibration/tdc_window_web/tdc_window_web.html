@@ -52,18 +52,21 @@ async function init() {
 }
 
 async function load(run) {
+  D = null; clicks = [];
+  document.getElementById("write").disabled = true;
   document.getElementById("runmsg").textContent = `run ${run} を読んでいます…`;
   const d = await (await fetch(`/data?run=${run}`)).json();
   if (d.error) { document.getElementById("runmsg").textContent = d.error; return; }
   document.getElementById("runmsg").textContent = "";
   D = d; runInput.value = D.run;
   const decode = D.decode.split("/").pop();
-  const notZero = !/_Hodo_0\.root$/.test(decode);
+  const notZero = !D.group && !/_Hodo_0\.root$/.test(decode);
   const head = document.getElementById("head");
   head.innerHTML = "";
   head.append(`decode: ${D.decode}`);
   if (notZero) { const w = document.createElement("span"); w.className = "warn"; w.textContent = "  （_0 の decode ではない）"; head.append(w); }
   head.append(`\n書き込み先: ${D.target}` + (D.shown !== D.target ? `\n（まだ無いので、表示している今の値は ${D.shown}）` : ""));
+  if (D.group) head.append(`\n共有設定: ${D.group} → run ${D.write_runs.join(", ")} のTDC窓をまとめて保存`);
   const tabs = document.getElementById("tabs");
   tabs.innerHTML = "";
   for (const d of Object.keys(D.dets)) {
@@ -194,9 +197,10 @@ function status() {
 }
 
 async function write() {
-  if (clicks.length !== nClicks() || !sepInside()) return;
+  if (!D || clicks.length !== nClicks() || !sepInside()) return;
   const body = {run: D.run, det, ...selection()};
   const res = await (await fetch("/write", {method: "POST", body: JSON.stringify(body)})).json();
+  if (res.error) { alert(res.error); return; }
   if (res.updated_rows !== res.expected_rows)
     alert(`書けた行が ${res.updated_rows}/${res.expected_rows} です。UserParam にその行があるか確かめてください。`);
   written.add(`${D.run}:${det}`);

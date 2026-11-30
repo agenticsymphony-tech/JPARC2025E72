@@ -14,6 +14,10 @@ import argparse
 import datetime
 import gzip
 import json
+import math
+import os
+import tempfile
+from contextlib import ExitStack
 import re
 import shutil
 import sys
@@ -27,7 +31,8 @@ import uproot
 
 MYANALYSIS = Path(__file__).resolve().parents[2]
 sys.path.append(str(MYANALYSIS))
-from common.lib import config  # noqa: E402
+from common.lib import config, hodo_group  # noqa: E402
+from common.lib.calib_state_io import locked_path  # noqa: E402
 from common.lib.param import ParamFile  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -42,15 +47,21 @@ TAB_ORDER = ["BHT", "T0", "BH2", "BAC", "HTOF", "KVC", "T1", "CVC", "SAC3", "SFV
 
 # -- histograms -----------------------------------------------------------------
 def hodo_root(run):
-    return config.DATA_DIR / f"run{run:05d}_Hodo.root"
+    default = config.DATA_DIR / f"run{run:05d}_Hodo.root"
+    return hodo_group.resolve_representative_input(run, default)[0]
 
 
 def available_runs():
     """[{run, decode}] for every DATA_DIR/runXXXXX_Hodo.root whose target exists."""
     out = []
     for p in sorted(config.DATA_DIR.glob("run[0-9][0-9][0-9][0-9][0-9]_Hodo.root")):
-        if p.exists():
-            out.append({"run": int(p.name[3:8]), "decode": p.resolve().name})
+        run = int(p.name[3:8])
+        group = hodo_group.group_for_run(run)
+        if group is not None and run != group["representative_run"]:
+            continue
+        root = hodo_root(run)
+        if root.exists():
+            out.append({"run": run, "decode": root.resolve().name})
     return out
 
 
@@ -148,14 +159,64 @@ def window_values(det, lo, hi, sep):
     return values
 
 
+def window_scope(run):
+    group = hodo_group.group_for_run(run)
+    if group is not None and run != group["representative_run"]:
+        raise ValueError(f"共有TDC窓は代表run{group['representative_run']:05d}で設定してください")
+    return group, list(group["runs"]) if group else [run]
+
+
+def _write_text_atomic(path, text):
+    staged = None
+    mode = path.stat().st_mode & 0o777
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix="."+path.name+".", delete=False) as stream:
+            staged = Path(stream.name)
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        staged.chmod(mode)
+        os.replace(staged, path)
+    finally:
+        if staged is not None and staged.exists():
+            staged.unlink()
+
+
 def write_window(run, real, backups, req):
-    target = prepare_target(run, real, backups)
-    values = window_values(req["det"], req["lo"], req["hi"], req.get("sep"))
-    pfile = ParamFile(target)
-    n = pfile.update(values, key_len=1)
-    pfile.write()
-    return {"written": values, "target": str(target), "updated_rows": n, "expected_rows": len(values),
-            "backup": backups.get(run)}
+    group, runs = window_scope(run)
+    det = req["det"]
+    numeric = [req["lo"], req["hi"]] + ([] if req.get("sep") is None else [req["sep"]])
+    if det not in TAB_ORDER or any(type(x) not in (int, float) or not math.isfinite(x) for x in numeric):
+        raise ValueError("検出器またはTDC範囲が不正です")
+    values = window_values(det, req["lo"], req["hi"], req.get("sep"))
+    lo, hi = values[f"{det}_TDC"]
+    if lo >= hi or (req.get("sep") is not None and not lo < int(req["sep"]+0.5) < hi):
+        raise ValueError("TDC範囲と粒子境界を確認してください")
+    prepared = {}
+    originals = {}
+    with ExitStack() as locks:
+        for member in sorted(runs):
+            locks.enter_context(locked_path(target_param(member, real)))
+        for member in runs:
+            target = prepare_target(member, real, backups)
+            originals[target] = target.read_bytes()
+            parameter = ParamFile(target)
+            parameter.update_existing(values, key_len=1)
+            prepared[target] = parameter.serialized_text()
+        try:
+            for target, text in prepared.items():
+                _write_text_atomic(target, text)
+        except BaseException:
+            for target, content in originals.items():
+                if target.read_bytes() != content:
+                    _write_text_atomic(target, content.decode("utf-8"))
+            raise
+    total = len(values)*len(runs)
+    return {"written": values, "target": str(target_param(run, real)),
+            "targets": list(map(str, prepared)), "runs": runs,
+            "group": group["name"] if group else None,
+            "updated_rows": total, "expected_rows": total, "backup": backups.get(run)}
 
 
 # -- server ---------------------------------------------------------------------
@@ -168,15 +229,20 @@ class App:
         return {"runs": available_runs(), "first": self.first_run, "real": self.real}
 
     def data(self, run):
-        if not hodo_root(run).exists():
-            return {"error": f"{hodo_root(run)} がありません"}
+        group, runs = window_scope(run)
+        root = hodo_root(run)
+        if not root.exists():
+            return {"error": f"{root} がありません"}
         with self.lock:
-            if run not in self.cache:
-                print(f"[load] run {run}: {hodo_root(run).resolve().name}")
-                self.cache[run] = load_run(run)
+            stat = root.stat()
+            token = (stat.st_size, stat.st_mtime_ns)
+            if run not in self.cache or self.cache[run][0] != token:
+                print(f"[load] run {run}: {root.resolve().name}")
+                self.cache[run] = (token, load_run(run))
             target = ensure_target(run, self.real)
-        return {"run": run, "decode": str(hodo_root(run).resolve()), "target": str(target),
-                "shown": str(target), "dets": self.cache[run], "current": current_windows(target)}
+        return {"run": run, "decode": str(root.resolve()), "target": str(target),
+                "shown": str(target), "dets": self.cache[run][1], "current": current_windows(target),
+                "group": group["name"] if group else None, "write_runs": runs}
 
     def write(self, req):
         with self.lock:
@@ -215,12 +281,23 @@ def make_handler(app, page):
                 self.send_json(app.runs())
             elif url.path == "/data":
                 run = parse_qs(url.query).get("run", [""])[0]
-                self.send_json(app.data(int(run)) if run.isdigit() else {"error": f"run 番号が不正: {run}"})
+                try:
+                    result = app.data(int(run)) if run.isdigit() else {"error": f"run 番号が不正: {run}"}
+                except (OSError, ValueError, TypeError, KeyError) as error:
+                    result = {"error": str(error)}
+                self.send_json(result)
             else:
                 self.send(page.encode(), "text/html; charset=utf-8")
 
         def do_POST(self):
-            self.send_json(app.write(json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 65536:
+                    raise ValueError("設定データのサイズが不正です")
+                result = app.write(json.loads(self.rfile.read(length)))
+            except (OSError, ValueError, TypeError, KeyError) as error:
+                result = {"error": str(error)}
+            self.send_json(result)
 
         def log_message(self, *args):
             pass
