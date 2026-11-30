@@ -529,12 +529,28 @@ def _qa_correspondence_missing(
             if (
                 family == "dc" and mode in ("resi", "reso")
                 and name.startswith("DCGeomParam_") and cur is not None
-                and cur.get("scope") is not None
             ):
-                scope = cur["scope"]
+                scope = cur.get("scope")
                 meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
-                observed = (meta.get("dcgeo_scope", {}).get("chambers", {})
-                            .get(scope["chamber"]))
+                declared = meta.get("dcgeo_scope") or {}
+                qa_chamber = {"bcin": "BcIn", "bcout": "BcOut"}.get(chamber)
+                if scope is None and declared.get("schema") == 1 and qa_chamber:
+                    # A coordinator binds the full geometry, while each chamber
+                    # QA certifies only that chamber's rows. D5 remains full-file.
+                    from . import dcgeo_scope
+                    try:
+                        scope = dcgeo_scope.for_chamber(cur["path"], qa_chamber)
+                    except (OSError, ValueError, KeyError):
+                        missing.append(f"qa_param:{label}:{name}")
+                        param_bad = True
+                        break
+                if scope is None:
+                    if cur.get("sha") != snap.get("sha"):
+                        missing.append(f"qa_param:{label}:{name}")
+                        param_bad = True
+                        break
+                    continue
+                observed = (declared.get("chambers", {}).get(scope["chamber"]))
                 if observed != {
                     "row_count": scope["row_count"],
                     "sha256": scope["sha256"],
