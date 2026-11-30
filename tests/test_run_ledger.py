@@ -246,18 +246,22 @@ class SourceTests(unittest.TestCase):
         row = run_ledger.build_ledger(current, snapshotter=empty_snapshot)['runs']['1916']
         self.assertNotIn('duration', row['conflicts'])
 
-    def test_current_failure_keeps_previous_process_success(self):
+    def test_current_failure_keeps_previous_verified_lane_success(self):
         sources = self.refresh(lambda source: source_csv(source['layout']))
-        state = {'consistent': True, 'label': '処理完走', 'parent': {'status': 'done', 'label': '処理完走', 'rc': 0,
-                 'updated_at': 'yesterday', 'version': 'old', 'particle': 'pion', 'scope': ['hodo_t0']}, 'lanes': {}}
+        state = {'consistent': True, 'label': '承認済み', 'parent': None, 'lanes': {
+            'bcout': {'status': 'approved', 'label': '承認済み', 'approval': '照合済み', 'rc': 0,
+                      'completed_at': 'yesterday', 'version': 'old',
+                      'particle': 'pion', 'scope': ['dc_reso']}}}
         old = run_ledger.build_ledger(sources, snapshotter=lambda run: copy.deepcopy(state))
-        state['parent'].update(status='failed', label='失敗', rc=1, particle='kaon', scope=['hodo_hdphc'])
+        state['lanes']['bcout'].update(status='failed', label='失敗', rc=1,
+                                       particle='kaon', scope=['dc_ch_resi'])
         state['label'] = '失敗'
         new = run_ledger.build_ledger(sources, old, snapshotter=lambda run: copy.deepcopy(state))
         self.assertEqual('失敗', new['runs']['1916']['snapshot']['label'])
-        self.assertEqual('old', new['runs']['1916']['last_success']['parent']['version'])
-        self.assertEqual('pion', new['runs']['1916']['last_success']['parent']['particle'])
-        self.assertEqual(['hodo_t0'], new['runs']['1916']['last_success']['parent']['scope'])
+        retained = new['runs']['1916']['last_success']['bcout']
+        self.assertEqual('old', retained['version'])
+        self.assertEqual('pion', retained['particle'])
+        self.assertEqual(['dc_reso'], retained['scope'])
 
     def test_changed_source_identity_does_not_reuse_another_sheet_cache(self):
         self.refresh(lambda source: source_csv(source['layout']))
@@ -268,12 +272,13 @@ class SourceTests(unittest.TestCase):
 
     def test_stale_approval_does_not_replace_verified_previous_success(self):
         sources = self.refresh(lambda source: source_csv(source['layout']))
-        state = {'consistent': True, 'label': '承認済み', 'parent': {'status': 'approved', 'label': '承認済み',
-                 'approval': '照合済み', 'rc': 0, 'updated_at': 'first', 'version': 'verified'}, 'lanes': {}}
+        state = {'consistent': True, 'label': '承認済み', 'parent': None, 'lanes': {
+            'bcout': {'status': 'approved', 'label': '承認済み', 'approval': '照合済み',
+                      'rc': 0, 'completed_at': 'first', 'version': 'verified'}}}
         old = run_ledger.build_ledger(sources, snapshotter=lambda run: copy.deepcopy(state))
-        state['parent'].update(approval='版不一致・要確認', version='unreviewed')
+        state['lanes']['bcout'].update(approval='版不一致・要確認', version='unreviewed')
         new = run_ledger.build_ledger(sources, old, snapshotter=lambda run: copy.deepcopy(state))
-        self.assertEqual('verified', new['runs']['1916']['last_success']['parent']['version'])
+        self.assertEqual('verified', new['runs']['1916']['last_success']['bcout']['version'])
 
     def test_unlabeled_momentum_column_is_guarded_by_neighbor_headers(self):
         source = self.sources[1]
@@ -407,6 +412,11 @@ class FakeSheets(SheetsClient):
                 elif 'deleteDeveloperMetadata' in update:
                     identifier = update['deleteDeveloperMetadata']['dataFilter']['developerMetadataLookup']['metadataId']
                     self._row_meta.pop(identifier, None)
+                elif 'deleteDimension' in update:
+                    region = update['deleteDimension']['range']
+                    assert region['dimension'] == 'COLUMNS'
+                    for row in self.grid:
+                        del row[region['startIndex']:region['endIndex']]
                 elif 'moveDimension' in update:
                     move = update['moveDimension']
                     source = move['source']
@@ -508,17 +518,17 @@ class SheetOwnershipTests(unittest.TestCase):
         sheet = FakeSheets(grid)
         plan = plan_updates(sheet.grid, [row], 'Test')
         self.assertEqual(
-            ['日付', '開始', '終了', '所要時間'],
+            ['開始', '終了', '所要時間', '粒子'],
             [move['name'] for move in plan['column_moves'][:4]],
         )
         sheet.publish('Test', plan)
         headers = sheet.grid[0]
         self.assertEqual(
-            ['run_key', 'run番号', '日付', '開始', '終了', '所要時間'],
+            ['run_key', 'run番号', '開始', '終了', '所要時間', '粒子'],
             headers[:6],
         )
         self.assertEqual(headers.index('Hodo')+1, headers.index('Hodoグループ'))
-        self.assertEqual('2025/11/10', sheet.grid[1][headers.index('日付')])
+        self.assertNotIn('日付', headers)
         self.assertEqual('12:08:00', sheet.grid[1][headers.index('開始')])
         self.assertEqual('12:31:49', sheet.grid[1][headers.index('終了')])
         self.assertEqual('0:23:49', sheet.grid[1][headers.index('所要時間')])

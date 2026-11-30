@@ -5,7 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from . import calib_approval, config
+from . import calib_approval, config, runner
 
 LABELS = {
     'running': '実行中', 'held': '保留', 'failed': '失敗', 'error': '失敗',
@@ -84,7 +84,16 @@ def _entry(run, path, subject_builder):
     elif status == 'approved':
         result['approval'] = '対象不明・要確認'
         result['label'] = '承認記録あり（対象不明）'
-    if result['process_complete'] and result['rc'] not in (None, 0):
+    accepted_review = (
+        status == 'approved' and result['rc'] == runner.EXIT_CHECK
+        and result['approval'] == '照合済み'
+        and approval_record.get('at')
+        and approval_record.get('via') in ('slack', 'web', 'cli')
+    )
+    if accepted_review:
+        result['completed_at'] = approval_record['at']
+        result['label'] = '対象範囲の承認済み（要確認結果を手動承認）'
+    elif result['process_complete'] and result['rc'] not in (None, 0):
         result['label'] = '状態不整合・要確認'
         result['approval'] = '検証不能・要確認'
     return result
