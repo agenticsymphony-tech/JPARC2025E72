@@ -684,6 +684,23 @@ def do_list(path, *, cli_local=False, cli_dry=False, cli_force=False):
                 f"Hodo group {group['name']}: prepared {len(created_params)} missing "
                 f"run-specific UserParam file(s) before lane startup"
             )
+            representative = group["representative_run"]
+            ready, user_path, detail = calib_runlist.tdc_windows_ready(representative)
+            if not ready:
+                runner.warn(
+                    f"Hodo group {group['name']}: set TDC windows before starting any calibration lane "
+                    f"({detail}; {user_path})"
+                )
+                if not hodo_btof_monitor.hodo_root(representative).is_file():
+                    try:
+                        do_init(representative, local=bool(by_run[representative].get("local") or cli_local))
+                    except SystemExit as initialized:
+                        if initialized.code not in (None, runner.EXIT_OK):
+                            raise
+                else:
+                    calib_runlist.announce_tdc_window(representative, after_init=True)
+                runner.warn("No Hodo fit, DC or D5 lane was started. Set the shared windows, then rerun this caliblist.")
+                sys.exit(runner.EXIT_CHECK)
         for run in group["runs"]:
             opts = by_run[run]
             opts["hodo_group_config"] = str(Path(path).expanduser().resolve()) if run == group["representative_run"] else None

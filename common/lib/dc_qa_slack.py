@@ -114,7 +114,9 @@ def post_dc_qa(
     for path in paths:
         caption = f"run{run:05d} dc {mode} {path.name}"
         manifest_meta = (manifest or {}).get("meta") or {}
-        if manifest_meta.get("qa_only"):
+        if manifest_meta.get("input_invalid"):
+            caption += "\n【入力不正】driftの入力が空または無効です。定数は更新していません。窓と入力補正を確認し、decodeからやり直してください。"
+        elif manifest_meta.get("qa_only"):
             caption += "\n【QA-only】既存decodeのQA再生成です。較正パラメータは書き換えていません。"
         fit_rc = manifest_meta.get("fit_rc")
         if fit_rc == 2 and mode in ("resi", "reso"):

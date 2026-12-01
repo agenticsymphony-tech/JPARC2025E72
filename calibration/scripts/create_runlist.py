@@ -728,7 +728,7 @@ def setup_calibration_run(run_num: int, mode: dict, suffixes: list, ref, mom):
             print(colored(f"Error: param not found: {tier3_abs}", "red"))
             sys.exit(1)
 
-        if ((p_key == "DCGEO:" and mode_key in ("bcin", "bcout"))
+        if ((p_key in ("DCGEO:", "DCDRFT:") and mode_key in ("bcin", "bcout"))
                 or (p_key == "HDPHC:" and mode_key == "hodo")):
             template = resolve_param_template(p_info["dir"], p_info["tpl"], required=True)
             seed_run_parameter(tier1_abs, template)

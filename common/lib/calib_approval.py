@@ -1389,6 +1389,8 @@ def channel_review_context(run: int, mode: str) -> dict[str, Any]:
 def continue_block_reason(run: int, hold: dict[str, Any]) -> str:
     """Require a completed fit and the matching sealed PDF delivery before Proceed."""
     reason = str(hold.get("reason") or "")
+    if "drift_input_invalid:" in reason:
+        return "driftの入力が空または無効なため、定数は更新していません。窓・入力補正を確認し、Refitでdecodeから再実行してください。"
     if "write_blocked:" in reason:
         return "パラメータ更新が保留されています。要確認項目を解決して Refit してください。"
     if "phc_round_missing:" in reason:

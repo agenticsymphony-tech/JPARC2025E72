@@ -85,7 +85,9 @@ def after_qa_slack(run, mode, args, rc, session=None):
     if not posted:
         from common.lib import calib_anomaly
         calib_anomaly.remember_check_reason(
-            run, f"qa_delivery_failed: {post_msg}; qa_exec_id={(session or {}).get('exec_id', '')}",
+            run, ("drift_input_invalid: DCDRFT not updated; "
+                  if ((session or {}).get("meta") or {}).get("input_invalid") else "")
+            + f"qa_delivery_failed: {post_msg}; qa_exec_id={(session or {}).get('exec_id', '')}",
         )
         runner.warn(f"Slack QA post failed: {post_msg}")
         if rc != runner.EXIT_FAIL:
@@ -161,8 +163,14 @@ def do_drift(run, suffix, args):
             rc = runner.EXIT_CHECK if fit_failed else (
                 error.code if isinstance(error.code, int) else runner.EXIT_FAIL
             )
+            if error.code == runner.EXIT_CHECK:
+                from common.lib import calib_anomaly
+                calib_anomaly.remember_check_reason(
+                    run, "drift_input_invalid: empty or invalid plane input; DCDRFT not updated",
+                )
+                session.setdefault("meta", {}).update(qa_only=True, input_invalid=True)
             runner.warn(f"BLC_DRFT fit stopped with exit={error.code}; attempting the available QA")
-        if not args.debug and not fit_failed and rc != runner.EXIT_FAIL:
+        if not args.debug and not fit_failed and rc == runner.EXIT_OK:
             from common.lib import calib_anomaly
             drift_reason = calib_anomaly.drift_graph_anomaly(drift_path)
             if drift_reason:

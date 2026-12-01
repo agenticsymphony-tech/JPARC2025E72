@@ -91,6 +91,7 @@ class CalibListTests(unittest.TestCase):
             return Child()
 
         with patch.object(calib.subprocess, "Popen", side_effect=capture_popen), \
+             patch.object(calib.calib_runlist, "tdc_windows_ready", return_value=(True, None, "configured")), \
              patch.object(calib.calib_list, "run_caliblist_pool", side_effect=capture_pool):
             with self.assertRaises(SystemExit) as raised:
                 calib.do_list(path, cli_local=True)

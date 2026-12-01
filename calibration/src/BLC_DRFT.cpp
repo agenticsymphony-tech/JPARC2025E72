@@ -6,6 +6,8 @@
 #include <random>
 #include <algorithm>
 #include <set>
+#include <cmath>
+#include <TLatex.h>
 
 // ROOT
 #include <TFile.h>
@@ -100,6 +102,14 @@ void make_halfwise_drift_page(TH1D* h_lo, TH1D* h_hi, TH1D* h_all,
         g_hi = clone_drift_graph(g_lo, plane, "-w16-31");
     }
 
+    if (!g_lo || !g_hi) {
+        c->cd(pad_lo_hist);
+        if (h_all) h_all->Draw();
+        TLatex label;
+        label.SetTextColor(kRed);
+        label.DrawLatexNDC(0.12, 0.82, "EMPTY / INVALID DRIFT INPUT");
+        label.DrawLatexNDC(0.12, 0.70, "No parameter update");
+    }
     push_if(g_lo, out);
     push_if(g_hi, out);
 }
@@ -113,7 +123,7 @@ void print_drift_page(TCanvas* c, const TString& pdf_path)
 
 } // namespace
 
-void analyze(TString path, TString particle, Bool_t debug){    
+Int_t analyze(TString path, TString particle, Bool_t debug){
     // +---------+
     // | setting |
     // +---------+
@@ -137,7 +147,7 @@ void analyze(TString path, TString particle, Bool_t debug){
     auto *f = new TFile(path.Data());
     if (!f || f->IsZombie()) {
         std::cerr << "Error: Could not open file : " << path << std::endl;
-        return;
+        return 1;
     }
 
     const char* treeName = nullptr;
@@ -152,30 +162,21 @@ void analyze(TString path, TString particle, Bool_t debug){
     }
     else {
         std::cerr << "Error: neither 'bcout' nor 'bcin' tree exists.\n";
-        return;
+        return 1;
     }
     TTreeReader reader(treeName, f);
     TTreeReaderValue<unsigned int> run_number(reader, "run_number");
-    reader.SetEntry(0);
+    if (reader.SetEntry(0) != TTreeReader::kEntryValid || run_number.GetSetupStatus() < 0) {
+        std::cerr << "Error: missing run header entry" << std::endl;
+        return 1;
+    }
     Int_t run_num = *run_number;
 
     // +--------------------------+
     // | prepare output root file |
     // +--------------------------+
     TString output_path = Form("%s/param/DCDRFT/e72/DCDriftParam_run%05d_%s.root", ANALYZER_DIR.Data(), run_num, particle.Data());
-    TFile* fout = nullptr;
-    if (!debug) {
-        fout = TFile::Open(output_path.Data(), "UPDATE");
-        if (!fout || fout->IsZombie()) {
-            delete fout; // just in case
-            fout = TFile::Open(output_path.Data(), "RECREATE");
-            std::cout << "Create new file: " << output_path << std::endl;
-        } else {
-            std::cout << "Update existing file: " << output_path << std::endl;
-        }
-    } else {
-        std::cout << "[DEBUG] Skipping DCDRFT write: " << output_path << std::endl;
-    }
+    // Open the parameter output only after all graphs have been validated.
 
 
     // +-------------------+
@@ -193,7 +194,7 @@ void analyze(TString path, TString particle, Bool_t debug){
         if (!h2_blca_drift[i] || !h2_blcb_drift[i]) {
             std::cerr << "Error: missing Hit_DriftTime_vs_HitPat histogram for plane " << i
                       << " (BLC" << in_or_out << "a/b, particle=" << particle << ")" << std::endl;
-            return;
+            return 1;
         }
     }
  
@@ -260,10 +261,37 @@ void analyze(TString path, TString particle, Bool_t debug){
     // +-------+
     // | Write |
     // +-------+
-    if (debug || !fout) {
-        return;
+    const std::size_t expected_graphs = 6 * conf.num_of_ch.at("blc");
+    bool valid = drift_graphs.size() == expected_graphs;
+    for (const auto* graph : drift_graphs) {
+        if (!graph || graph->GetN() < 2) { valid = false; break; }
+        for (Int_t point = 0; point < graph->GetN(); ++point) {
+            const double x = graph->GetX()[point], y = graph->GetY()[point];
+            if (!std::isfinite(x) || !std::isfinite(y) ||
+                (point && (x <= graph->GetX()[point-1] || y < graph->GetY()[point-1]-1e-12))) {
+                valid = false;
+                break;
+            }
+        }
     }
-
+    if (!valid) {
+        std::cerr << "CHECK: drift_input_invalid: valid graphs=" << drift_graphs.size()
+                  << "/" << expected_graphs << "; DCDRFT unchanged" << std::endl;
+        return 3;
+    }
+    if (debug) {
+        std::cout << "[DEBUG] Skipping DCDRFT write: " << output_path << std::endl;
+        return 0;
+    }
+    TFile* fout = TFile::Open(output_path.Data(), "UPDATE");
+    if (!fout || fout->IsZombie()) {
+        delete fout;
+        fout = TFile::Open(output_path.Data(), "RECREATE");
+    }
+    if (!fout || fout->IsZombie()) {
+        std::cerr << "Error: cannot open DCDRFT output: " << output_path << std::endl;
+        return 1;
+    }
     fout->cd();
 
     TDatime now;
@@ -278,6 +306,7 @@ void analyze(TString path, TString particle, Bool_t debug){
         g->Write("", TObject::kOverwrite);
     }
     fout->Close();
+    return 0;
 }
 
 Int_t main(int argc, char** argv) {
@@ -305,6 +334,5 @@ Int_t main(int argc, char** argv) {
         }
     }
 
-    analyze(path, particle, debug);
-    return 0;
+    return analyze(path, particle, debug);
 }
