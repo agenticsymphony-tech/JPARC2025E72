@@ -13,6 +13,7 @@ Usage: tdc_window_web.py [run] [--port 8765] [--trial]
 import argparse
 import datetime
 import gzip
+import importlib.util
 import json
 import math
 import os
@@ -38,7 +39,7 @@ from common.lib.param import ParamFile  # noqa: E402
 HERE = Path(__file__).resolve().parent
 BACKUP_BASE = Path("/group/had/sks/Users/sryuta/backup")
 TRIAL_DIR = Path("/group/had/sks/Users/sryuta/tmp/tdc_window_web")
-PLOTLY_JS = Path(np.__file__).parents[1] / "plotly" / "package_data" / "plotly.min.js"
+PLOTLY_JS = Path(importlib.util.find_spec("plotly").origin).parent / "package_data" / "plotly.min.js"
 USER_DIR = config.PARAM_DIR / "USER" / config.SUB_DIR
 UD_DETS = ["BHT", "T0", "T1", "BH2", "HTOF", "CVC", "SAC3", "SFV"]
 SUM_DETS = ["BAC", "KVC"]

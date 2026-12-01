@@ -143,5 +143,44 @@ class CalibLanesTests(unittest.TestCase):
         )
 
 
+    def test_tdc_window_web_finds_plotly_js_outside_numpy_site_packages(self):
+        import subprocess, tempfile
+        script = r'''
+import gzip, importlib.util, sys, threading, types, urllib.request
+sys.path.insert(0, sys.argv[1]); sys.path.insert(1, sys.argv[2])
+for name in ("numpy", "uproot"):
+    if importlib.util.find_spec(name) is None:
+        sys.modules[name] = types.ModuleType(name)
+        sys.modules[name].__file__ = sys.argv[3] + "/" + name + "/__init__.py"
+from pathlib import Path; lib = types.ModuleType("common.lib")
+lib.config = types.SimpleNamespace(PARAM_DIR=Path(sys.argv[3]), SUB_DIR="x")
+lib.hodo_group = types.ModuleType("common.lib.hodo_group")
+lib.calib_state_io, lib.param = types.SimpleNamespace(locked_path=None), types.SimpleNamespace(ParamFile=None)
+sys.modules.update({"common": types.ModuleType("common"), "common.lib": lib,
+                    "common.lib.calib_state_io": lib.calib_state_io, "common.lib.param": lib.param})
+import tdc_window_web as web
+assert web.PLOTLY_RAW == b"/* venv plotly */", web.PLOTLY_RAW[:40]
+server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.make_handler(None, "p"))
+threading.Thread(target=server.serve_forever, daemon=True).start()
+url = "http://127.0.0.1:%d/plotly.min.js" % server.server_port
+for enc in ("", "gzip"):
+    req = urllib.request.Request(url, headers={"Accept-Encoding": enc})
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        body = resp.read()
+        assert resp.headers["Content-Type"] == "application/javascript"
+        assert (gzip.decompress(body) if enc else body) == b"/* venv plotly */"
+server.shutdown()
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "venv" / "plotly"
+            (pkg / "package_data").mkdir(parents=True)
+            (pkg / "__init__.py").write_text("")
+            (pkg / "package_data" / "plotly.min.js").write_bytes(b"/* venv plotly */")
+            proc = subprocess.run(
+                [sys.executable, "-c", script, str(Path(tmp) / "venv"),
+                 str(REPO / "calibration" / "tdc_window_web"), str(Path(tmp) / "base")],
+                capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, proc.returncode, proc.stderr[-600:].replace("\n", " | "))
+
 if __name__ == "__main__":
     unittest.main()
