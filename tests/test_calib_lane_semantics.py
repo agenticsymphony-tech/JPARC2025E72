@@ -111,6 +111,51 @@ class LaneSemanticsTests(unittest.TestCase):
             )
         self.assertEqual(poll_count, 2)
 
+    def test_wait_external_keeps_manual_intermediate_reviews_pending(self):
+        sequence = [
+            {"bcin": "held", "bcout": "running"},
+            {"bcin": "awaiting_final_approval", "bcout": "held"},
+            {"bcin": "approved", "bcout": "awaiting_final_approval"},
+            {"bcin": "approved", "bcout": "approved"},
+        ]
+        with mock.patch.object(self.cd, "collect_lane_statuses", side_effect=sequence), \
+             mock.patch.object(self.cd.time, "sleep") as sleep, \
+             mock.patch.object(self.cd, "do_approve") as approve:
+            self.cd.wait_external_dc_done(12, {}, poll_s=0.01)
+        self.assertEqual(sleep.call_count, 3)
+        approve.assert_not_called()
+
+    def test_wait_external_still_exits_for_failed_or_stopped_dc(self):
+        for status in ("failed", "stopped"):
+            with self.subTest(status=status), \
+                 mock.patch.object(self.cd, "collect_lane_statuses",
+                                   return_value={"bcin": status, "bcout": "approved"}), \
+                 mock.patch.object(self.cd.time, "sleep") as sleep:
+                with self.assertRaises(SystemExit) as failed:
+                    self.cd.wait_external_dc_done(12, {})
+                self.assertEqual(failed.exception.code, 1)
+                sleep.assert_not_called()
+
+    def test_wait_external_obeys_stop_before_approvals(self):
+        with mock.patch.object(self.cd, "stop_requested", return_value=True), \
+             mock.patch.object(self.cd, "collect_lane_statuses",
+                               return_value={"bcin": "approved", "bcout": "approved"}) as collect, \
+             mock.patch.object(self.cd.time, "sleep") as sleep:
+            with self.assertRaises(SystemExit) as stopped:
+                self.cd.wait_external_dc_done(12, {})
+            self.assertEqual(stopped.exception.code, 1)
+            collect.assert_not_called()
+            sleep.assert_not_called()
+
+    def test_wait_external_auto_hold_is_still_a_blocker(self):
+        with mock.patch.object(self.cd, "collect_lane_statuses",
+                               return_value={"bcin": "held", "bcout": "approved"}), \
+             mock.patch.object(self.cd.time, "sleep") as sleep:
+            with self.assertRaises(SystemExit) as failed:
+                self.cd.wait_external_dc_done(12, {}, automatic=True)
+            self.assertEqual(failed.exception.code, 1)
+            sleep.assert_not_called()
+
     def test_direct_d5_worker_requires_both_dc_approvals(self):
         run = 19
         self._write_lane(run, "bcout", {

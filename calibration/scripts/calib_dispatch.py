@@ -2796,9 +2796,15 @@ def wait_external_dc_done(
         f"run{int(run):05d}: waiting for DC approval {need} before d5"
     )
     while True:
+        if stop_requested(run):
+            runner.fail(f"run{int(run):05d}: stop requested while waiting for d5")
         statuses = collect_lane_statuses(run)
-        unapprovable = {"failed", "held", "stopped"}
-        if not automatic:
+        unapprovable = {"failed", "stopped"}
+        if automatic:
+            unapprovable.add("held")
+        else:
+            # Manual intermediate review is a normal dependency wait. It must
+            # neither approve DC nor discard the pending D5 attachment.
             unapprovable.add("done")
         blockers = {
             lane: statuses.get(lane)
